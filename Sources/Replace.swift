@@ -8,7 +8,15 @@ extension Focus {
         guard let element else{return false}
         var writable=DarwinBoolean(false)
         let status=AXUIElementIsAttributeSettable(element,kAXSelectedTextAttribute as CFString,&writable)
-        return status == .success && writable.boolValue
+        return (status == .success && writable.boolValue) || plainFieldWritable
+    }
+    var plainFieldWritable:Bool {
+        guard canWrite,let element else{return false}
+        var role:CFTypeRef?
+        var flag=DarwinBoolean(false)
+        return AXUIElementCopyAttributeValue(element,kAXRoleAttribute as CFString,&role) == .success &&
+            role as? String == kAXTextFieldRole &&
+            AXUIElementIsAttributeSettable(element,kAXValueAttribute as CFString,&flag) == .success && flag.boolValue
     }
     var statusLabel:String {
         if secure {return "Защищённое поле"}
@@ -34,7 +42,7 @@ extension Focus {
         return f.whole && sameField(f) ? f:nil
     }
     func offerUndo(before:Focus?,span:CFRange,value:String){
-        guard let before,let original=before.clip?.text,span.length>0,
+        guard !prefs.bool(forKey:"silentUndo"),let before,let original=before.clip?.text,span.length>0,
               span.location>=0,span.location+span.length<=original.utf16.count else{return}
         let r=NSRange(location:span.location,length:span.length)
         let previous=(original as NSString).substring(with:r)
@@ -100,10 +108,11 @@ struct TranslationReview:View {
     }
     func apply(){
         guard !output.isEmpty else{return}
-        Flyout.active?.dismiss()
-        if !writable {memory.copy(output)}
-        else if scope==0 {focus.replaceTranslation(output)}
-        else {full?.write(output,to:CFRange(location:span.location,length:span.length))}
+        if !writable {memory.copy(output);Flyout.active?.dismiss();return}
+        let field=scope==0 ? focus:full ?? focus
+        let target=scope==0 ? focus.range:CFRange(location:span.location,length:span.length)
+        if field.write(output,to:target) {Flyout.active?.dismiss()}
+        else {failure="Замена недоступна. Скопируй перевод или выбери текст заново."}
     }
     @ViewBuilder var engine:some View {
         if #available(macOS 15.0,*) {
@@ -172,6 +181,7 @@ struct TranslationReview:View {
                 } else {Text(TextTools.display(output,marks)).font(.system(size:17)).frame(maxWidth:.infinity,alignment:.leading)}
                 if !check.isEmpty {Divider();Text("Обратный перевод").font(.caption);Text(check)}
             }.textSelection(.enabled).background{engine}
+            Text(prefs.bool(forKey:"confirmLeft") ? "← Свайп влево или ↩ для подтверждения":"Свайп вправо → или ↩ для подтверждения").font(.caption.bold())
             HStack{
                 Text(scope != 0 && full == nil ? "Только копирование":focus.statusLabel).font(.caption).foregroundStyle(.secondary)
                 Spacer()

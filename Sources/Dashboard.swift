@@ -17,8 +17,9 @@ struct Dashboard:View {
     @AppStorage("deletions") var deletions=false
     @AppStorage("reverse") var reverse=true
     @AppStorage("qr") var qr=false
-    @AppStorage("muteCopy") var muteCopy=false
-    @AppStorage("hideSuccess") var hideSuccess=false
+    @AppStorage("muteCopy") var muteCopy=true
+    @AppStorage("silentUndo") var silentUndo=true
+    @AppStorage("hideSuccess") var hideSuccess=true
     @State var training=false
     @State var tab=AXIsProcessTrusted() ? 0:3
     @State var privacy=false
@@ -161,6 +162,7 @@ struct Dashboard:View {
                     Toggle("Ссылки и другие копии",isOn:$offerShelf).onChange(of:offerShelf){_ in Notice.dismiss(.copy)}
                     Toggle("Встречи Zoom",isOn:$offerZoom).onChange(of:offerZoom){_ in Notice.dismiss(.copy)}
                 }
+                Toggle("Возврат после замены",isOn:Binding(get:{!silentUndo},set:{silentUndo = !$0}))
                 Toggle("Подтверждения действий",isOn:Binding(get:{!hideSuccess},set:{hideSuccess = !$0}))
                 Divider()
                 HStack{Button("Экспорт…"){memory.backup(false)};Button("Импорт…"){memory.backup(true)}}

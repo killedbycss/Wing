@@ -257,7 +257,7 @@ extension Memory {
         }
         if focus.canWrite,let text=r.plain {
             let success=focus.write(text,to:focus.target)
-            if success,let previous,previous.id != r.id,previous.reusable {
+            if success,!prefs.bool(forKey:"silentUndo"),let previous,previous.id != r.id,previous.reusable {
                 let generation=board.changeCount
                 Notice.show("Вернуть прошлую копию",detail:"Текст вставлен",symbol:"arrow.uturn.backward",kind:.hint){[weak self] in
                     guard let self,self.board.changeCount==generation else{Quick.feedback("Буфер уже изменился");return}

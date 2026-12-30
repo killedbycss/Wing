@@ -378,7 +378,7 @@ struct Shelf:View {
                 }
             }
             HStack {
-                Text("Пробел · Просмотр").foregroundStyle(.secondary)
+                Text(left ? "← Свайп · ↩":"Свайп → · ↩").help("Пробел для просмотра").foregroundStyle(.secondary)
                 Spacer()
                 Label(focus.canWrite && matches.indices.contains(index) && matches[index].plain != nil ? (focus.target.length>0 ? "Заменить выделение":"Вставить"):"В буфер macOS",systemImage:left ? "arrow.left":"arrow.right").accessibilityHint(left ? "Свайп влево или Return":"Свайп вправо или Return")
             }.font(.caption).padding(.horizontal,5)

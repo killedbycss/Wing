@@ -16,6 +16,9 @@ final class Wing:NSObject,NSApplicationDelegate {
     var panel:HUD?
     var probe:InputProbe?
     func applicationDidFinishLaunching(_ notification:Notification) {
+        if !prefs.bool(forKey:"quiet18") {
+            for (key,value) in ["quiet18":true,"muteCopy":true,"hideSuccess":true,"offerTranslate":false,"silentUndo":true] {prefs.set(value,forKey:key)}
+        }
         prefs.register(defaults:["offerZoom":true,"tapGap":0.34,"haptic":true,"sensitivity":24.0,"reverse":true])
         memory.start()
         status = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)

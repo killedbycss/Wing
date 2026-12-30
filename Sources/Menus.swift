@@ -7,6 +7,27 @@ extension Wing {
             ["Перевести","Исправить раскладку","Буфер…","Закрепить или открепить","Открыть в приложении","Открыть в браузере","Убрать метки из ссылки","QR-код…","Сменить язык ввода","Пипетка","Загрузки","Перевести всё поле…","Исправить раскладку во всём поле","Заменить всё поле из буфера…"][rawValue]
         }
     }
+    func applicationDockMenu(_ sender:NSApplication)->NSMenu? {
+        let menu=NSMenu()
+        guard let source=NSApp.mainMenu?.item(withTitle:"Команды")?.submenu else{return nil}
+        for item in source.items {if let copy=item.copy() as? NSMenuItem {menu.addItem(copy)}}
+        menu.addItem(withTitle:"Настройки…",action:#selector(show),keyEquivalent:",").target=self
+        return menu
+    }
+    @objc func keysGuide(){
+        let alert=NSAlert()
+        alert.messageText="Управление Wing"
+        let left=prefs.bool(forKey:"confirmLeft")
+        alert.informativeText=[
+            "Вызов · один вариант в разделе «Жест»","⌘⌘  /  ⌃⌃  /  ⌥⌘W, J или K  /  меню",
+            "","Крыло","↑ ↓  Выбор     ↩ → Пробел  Выполнить","Tab  Буфер     L  Язык     Esc  Отмена",
+            "","Буфер","Пробел  Просмотр     ⌥Пробел  При поиске","⌘↩  Выбрать     ⇧↩  Без оформления",
+            "","Перевод и буфер",left ? "← Свайп влево или ↩  Подтвердить":"Свайп вправо → или ↩  Подтвердить","Обратный свайп или Esc  Отменить",
+            "","Окна Wing","⌘,  Настройки     ⌘W  Закрыть     ⌘M  Свернуть","⌘H  Скрыть     ⌥⌘H  Скрыть другие     ⌘Q  Выход","⌘A / C / X / V  Выбор и буфер     ⌘Z / ⇧⌘Z  Отмена и повтор"
+        ].joined(separator:"\n")
+        NSApp.activate(ignoringOtherApps:true)
+        alert.runModal()
+    }
     func installMenus(){
         let bar=NSMenu()
         func submenu(_ title:String,_ parent:NSMenu)->NSMenu {
@@ -18,6 +39,7 @@ extension Wing {
             menu.addItem(withTitle:title,action:action,keyEquivalent:key).target=target
         }
         func commands(_ menu:NSMenu){
+            item(menu,"Сочетания клавиш…",#selector(keysGuide),"/",self)
             item(menu,"Вызвать Wing",#selector(toggle),"",self)
             for c in Command.allCases {
                 if [.translate,.open,.layout,.translateAll].contains(c){menu.addItem(.separator())}

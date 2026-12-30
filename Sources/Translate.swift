@@ -245,7 +245,18 @@ struct Focus {
         }
         var writable=DarwinBoolean(false)
         AXUIElementIsAttributeSettable(el,kAXSelectedTextAttribute as CFString,&writable)
-        guard writable.boolValue else{Quick.feedback("Редактор запретил вставку");return false}
+        if !writable.boolValue {
+            guard plainFieldWritable,let full=snapshot(),let text=full.clip?.text,
+                  destination.location>=0,destination.length>=0,destination.location+destination.length<=text.utf16.count,
+                  full.target.location==target.location,full.target.length==target.length else{Quick.feedback("Редактор запретил вставку");return false}
+            let next=(text as NSString).replacingCharacters(in:NSRange(location:destination.location,length:destination.length),with:value)
+            guard valid(next),let check=snapshot(),full.sameContext(check),sameContext(Focus.read(beforeCaret:true,whole:whole)),
+                  AXUIElementSetAttributeValue(el,kAXValueAttribute as CFString,next as CFString) == .success else{return false}
+            var end=CFRange(location:destination.location+value.utf16.count,length:0)
+            if let pos=AXValueCreate(.cfRange,&end){AXUIElementSetAttributeValue(el,kAXSelectedTextRangeAttribute as CFString,pos)}
+            success=true
+            return true
+        }
         var r=destination
         let move=r.location != target.location || r.length != target.length
         if move {
