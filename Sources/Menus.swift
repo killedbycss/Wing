@@ -1,0 +1,147 @@
+import AppKit
+
+extension Wing {
+    enum Command:Int,CaseIterable {
+        case translate,correct,clipboard,pin,open,browser,clean,qr,layout,passwords,sampler,downloads,translateAll,correctAll,replaceAll
+        var title:String {
+            ["Перевести","Исправить раскладку","Буфер…","Закрепить или открепить","Открыть в приложении","Открыть в браузере","Убрать метки из ссылки","Скопировать QR-код","Сменить язык ввода","Пароли…","Пипетка","Загрузки","Перевести всё поле…","Исправить раскладку во всём поле","Заменить всё поле из буфера…"][rawValue]
+        }
+    }
+    func installMenus(){
+        let bar=NSMenu()
+        func submenu(_ title:String,_ parent:NSMenu)->NSMenu {
+            let child=NSMenu(title:title)
+            parent.addItem(withTitle:title,action:nil,keyEquivalent:"").submenu=child
+            return child
+        }
+        func item(_ menu:NSMenu,_ title:String,_ action:Selector,_ key:String="",_ target:AnyObject?=nil){
+            menu.addItem(withTitle:title,action:action,keyEquivalent:key).target=target
+        }
+        func commands(_ menu:NSMenu){
+            item(menu,"Вызвать Wing",#selector(toggle),"",self)
+            for c in Command.allCases {
+                if [.translate,.open,.layout,.translateAll].contains(c){menu.addItem(.separator())}
+                let entry=menu.addItem(withTitle:c.title,action:#selector(command(_:)),keyEquivalent:"")
+                entry.tag=c.rawValue;entry.target=self
+            }
+            menu.addItem(.separator())
+            item(menu,"Проверить ввод…",#selector(showProbe),"",self)
+        }
+        let app=submenu("Wing",bar)
+        item(app,"О программе Wing",#selector(NSApplication.orderFrontStandardAboutPanel(_:)),"",NSApp)
+        app.addItem(.separator())
+        item(app,"Настройки…",#selector(show),",",self)
+        commands(submenu("Все команды",app))
+        app.addItem(.separator())
+        NSApp.servicesMenu=submenu("Службы",app)
+        app.addItem(.separator())
+        item(app,"Скрыть Wing",#selector(NSApplication.hide(_:)),"h",NSApp)
+        item(app,"Скрыть остальные",#selector(NSApplication.hideOtherApplications(_:)),"h",NSApp)
+        app.items.last?.keyEquivalentModifierMask=[.option,.command]
+        item(app,"Показать все",#selector(NSApplication.unhideAllApplications(_:)),"",NSApp)
+        app.addItem(.separator())
+        item(app,"Завершить Wing",#selector(quit),"q",self)
+        let edit=submenu("Правка",bar)
+        for (title,key,action) in [("Отменить","z","undo:"),("Повторить","Z","redo:"),("Вырезать","x","cut:"),("Копировать","c","copy:"),("Вставить","v","paste:"),("Выделить всё","a","selectAll:")] {
+            item(edit,title,NSSelectorFromString(action),key)
+        }
+        commands(submenu("Команды",bar))
+        let windows=submenu("Окно",bar)
+        item(windows,"Свернуть",#selector(NSWindow.performMiniaturize(_:)),"m")
+        item(windows,"Закрыть",#selector(NSWindow.performClose(_:)),"w")
+        NSApp.windowsMenu=windows
+        NSApp.mainMenu=bar
+        let tray=NSMenu()
+        let build=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—"
+        tray.addItem(withTitle:"Wing 0.1 · Сборка "+build,action:nil,keyEquivalent:"")
+        commands(tray)
+        tray.addItem(.separator())
+        item(tray,"Настройки…",#selector(show),"",self)
+        item(tray,"Завершить Wing",#selector(quit),"",self)
+        status?.menu=tray
+    }
+    @objc func command(_ item:NSMenuItem){
+        guard let c=Command(rawValue:item.tag) else{return}
+        DispatchQueue.main.async {self.performCommand(c)}
+    }
+    func performCommand(_ c:Command){
+        switch c {
+        case .passwords:
+            let field=Focus.read()
+            if field.secure {field.showPasswordMenu()} else {LanguageTool.passwords()}
+            return
+        case .layout:InputLanguage.select(InputLanguage.next);return
+        case .sampler:Quick.color(memory);return
+        case .downloads:NSWorkspace.shared.open(FileManager.default.urls(for:.downloadsDirectory,in:.userDomainMask)[0]);return
+        default:break
+        }
+        if [.translateAll,.correctAll,.replaceAll].contains(c) {
+            let field=Focus.read(beforeCaret:true,whole:true)
+            guard field.whole,field.canWrite,let text=field.clip?.text else {
+                Quick.feedback(field.secure ? "Защищённое поле":"Поле недоступно, пусто или больше 32 КБ")
+                return
+            }
+            if c == .translateAll {LanguageTool.run(text,memory,focus:field);return}
+            let value=c == .correctAll ? Quick.fullLayout(text):memory.current()?.text
+            guard let value,value != text else{Quick.feedback("Нет текста для замены");return}
+            Flyout.show(FieldPreview(field:field,value:value),height:255,at:field.anchor)
+            return
+        }
+        let focus=Focus.read(beforeCaret:true)
+        if focus.secure {Quick.feedback("Защищённое поле");return}
+        if c == .clipboard {Flyout.history(memory,focus);return}
+        guard !focus.unknown else {showAccess();return}
+        guard let clip=focus.clip ?? (focus.editing ? nil:memory.current()) else{Quick.feedback("Сначала выдели текст");return}
+        switch c {
+        case .translate:LanguageTool.run(clip.text,memory,focus:focus)
+        case .correct:focus.correct(clip.text,memory)
+        case .pin:memory.togglePin(clip.text)
+        case .open:
+            if let url=clip.url,let action=Wheel.application(clip,url){action.run()} else {Quick.feedback("Нет приложения для ссылки")}
+        case .browser:if let url=clip.url {Wheel.browser(url)} else {Quick.feedback("Нужна ссылка")}
+        case .clean:if let value=clip.clean {memory.copy(value)} else {Quick.feedback("Нет меток для удаления")}
+        case .qr:
+            guard clip.url != nil,let image=Quick.code(clip.text) else{Quick.feedback("Нужна короткая ссылка");return}
+            let pb=NSPasteboard.general;pb.clearContents()
+            Quick.feedback(pb.writeObjects([image]) ? "QR-код скопирован":"Буфер недоступен")
+        default:break
+        }
+    }
+    func showAccess(){
+        show()
+        NotificationCenter.default.post(name:Notification.Name("WingAccess"),object:nil)
+    }
+    @objc func showProbe(){
+        if probe==nil {probe=InputProbe()}
+        NSApp.activate(ignoringOtherApps:true)
+        probe?.window.makeKeyAndOrderFront(nil)
+        probe?.window.makeFirstResponder(probe?.text)
+        probe?.text.currentEditor()?.selectedRange=NSRange(location:probe?.text.stringValue.utf16.count ?? 0,length:0)
+    }
+}
+
+final class InputProbe {
+    let window=NSWindow(contentRect:NSRect(x:0,y:0,width:440,height:238),styleMask:[.titled,.closable],backing:.buffered,defer:false)
+    let text=NSTextField(string:"ghbdtn")
+    let secret=NSSecureTextField()
+    init(){
+        window.title="Проверка ввода";window.isReleasedWhenClosed=false
+        window.center()
+        let label=NSTextField(wrappingLabelWithString:"Нажми ⌘ дважды для исправления. Для перевода введи фразу и вызови Wing.")
+        let note=NSTextField(wrappingLabelWithString:"В пустом защищённом поле вызови Wing. Вводить настоящий пароль не нужно.")
+        secret.placeholderString="Защищённое поле"
+        for (view,y) in [(label,174),(text,132),(note,65),(secret,23)] {
+            view.frame=NSRect(x:24,y:y,width:392,height:view===label || view===note ? 42:30)
+            window.contentView?.addSubview(view)
+        }
+    }
+    func focus(whole:Bool=false)->Focus? {
+        guard window.isVisible,let editor=window.firstResponder as? NSTextView else{return nil}
+        if editor===secret.currentEditor() {return Focus(secure:true)}
+        guard editor===text.currentEditor() else{return nil}
+        let r=editor.selectedRange()
+        var f=Focus.fromValue(editor.string,CFRange(location:r.location,length:r.length),whole:whole)
+        f.local=editor
+        return f
+    }
+}

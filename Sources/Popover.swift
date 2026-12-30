@@ -1,0 +1,271 @@
+import SwiftUI
+import Carbon
+import UniformTypeIdentifiers
+
+enum ClipboardKind {
+    static let detector=try? NSDataDetector(types:NSTextCheckingResult.CheckingType.date.rawValue | NSTextCheckingResult.CheckingType.link.rawValue)
+    static func icon(_ text:String)->String {
+        if Clip(text:text).route?.0=="Figma" {return "square.on.square"}
+        if Clip(text:text).url != nil {return "link"}
+        let range=NSRange(location:0,length:text.utf16.count)
+        guard range.length<=160 else{return "text.alignleft"}
+        if text.range(of:"^(?:[01]?[0-9]|2[0-3]):[0-5][0-9]$",options:.regularExpression) != nil {return "clock"}
+        if text.range(of:"^[^@\\s]+@[^@\\s]+[.][^@\\s]+$",options:.regularExpression) != nil {return "envelope"}
+        guard let match=detector?.firstMatch(in:text,range:range),match.range==range else{return "text.alignleft"}
+        if match.resultType == .date {return "calendar"}
+        return match.url?.scheme=="mailto" ? "envelope":"link"
+    }
+    static func media(_ pb:NSPasteboard)->String? {
+        guard Memory.readable(pb),let items=pb.pasteboardItems else{return nil}
+        if items.contains(where:{$0.types.contains(where:{$0.rawValue.lowercased().contains("figma")})}) {return "Объект Figma"}
+        let count=items.filter {item in
+            if item.types.contains(where:{UTType($0.rawValue)?.conforms(to:.image)==true}) {return true}
+            guard let file=item.string(forType:.fileURL),let url=URL(string:file),url.isFileURL else{return false}
+            return UTType(filenameExtension:url.pathExtension)?.conforms(to:.image)==true
+        }.count
+        return count>0 ? "Изображений: "+String(count):nil
+    }
+}
+
+// The caret and pointer can be on opposite sides of the screen.
+final class GestureSurface:NSPanel {
+    weak var ownerPanel:Flyout?
+    override func sendEvent(_ event:NSEvent){
+        switch event.type {
+        case .scrollWheel: _=ownerPanel?.scroll(event)
+        case .leftMouseDown,.rightMouseDown,.otherMouseDown:ownerPanel?.dismiss()
+        default:super.sendEvent(event)
+        }
+    }
+}
+
+final class Flyout:NSPanel {
+    private var surface:GestureSurface?
+    var confirm:(()->Void)?
+    private var vertical=false
+    private var waitingForStart=true
+    func scroll(_ event:NSEvent)->Bool {
+        guard !closing else{return true}
+        // A swipe opening this panel must not also confirm its first item.
+        if waitingForStart && event.hasPreciseScrollingDeltas {
+            guard event.phase.isEmpty || event.phase.contains(.began) else{return true}
+        }
+        waitingForStart=false
+        let x=abs(event.scrollingDeltaX),y=abs(event.scrollingDeltaY)
+        if event.phase.contains(.began) || event.timestamp-stroke.last>0.16 {vertical=false}
+        if event.momentumPhase.isEmpty && y>=2 && y>x*1.25 {vertical=true}
+        if vertical && x>y {return true}
+        if let command=stroke.read(event,list:moveSelection != nil){
+            switch command {
+            case .turn(let step):moveSelection?(step)
+            case .accept:confirm?();return true
+            case .cancel:dismiss();return true
+            }
+        }
+        return moveSelection != nil || x>y
+    }
+    static var active:Flyout?
+    private var closing=false
+    private var stroke=Stroke()
+    var moveSelection:((Int)->Void)?
+    override var canBecomeKey:Bool {true}
+    override func resignKey(){super.resignKey();dismiss()}
+    override func cancelOperation(_ sender:Any?){dismiss()}
+    override func sendEvent(_ event:NSEvent) {
+        if event.type == .scrollWheel && scroll(event) {return}
+        if event.type == .keyDown && event.keyCode==53 {dismiss();return}
+        if event.type == .keyDown,let moveSelection,[125,126].contains(event.keyCode),event.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty {
+            moveSelection(event.keyCode==125 ? 1:-1);return
+        }
+        super.sendEvent(event)
+    }
+    func dismiss(){
+        guard !closing else{return}
+        closing=true;moveSelection=nil;confirm=nil
+        surface?.orderOut(nil);surface=nil
+        if Self.active===self {Self.active=nil}
+        orderOut(nil)
+        DispatchQueue.main.async {self.contentView=nil}
+    }
+    static func show<V:View>(_ content:V,height:CGFloat,at point:CGPoint){
+        active?.dismiss()
+        LanguageTool.prompt?.orderOut(nil)
+        let size=CGSize(width:364,height:height)
+        guard let f=NSScreen.screens.first(where:{$0.frame.contains(point)})?.visibleFrame.insetBy(dx:8,dy:8) else{return}
+        let x=max(f.minX,min(f.maxX-size.width,point.x+6))
+        let y=point.y-size.height-10>=f.minY ? point.y-size.height-10:min(f.maxY-size.height,point.y+14)
+        let p=Flyout(contentRect:NSRect(origin:CGPoint(x:x,y:max(f.minY,y)),size:size),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        p.isReleasedWhenClosed=false;p.isOpaque=false;p.backgroundColor = .clear
+        p.level = .popUpMenu;p.hasShadow=true;p.hidesOnDeactivate=false
+        p.collectionBehavior=[.fullScreenAuxiliary,.transient,.canJoinAllSpaces]
+        active=p
+        p.contentView=NSHostingView(rootView:content.frame(width:size.width,height:size.height).modifier(Shell()))
+        if let screen=NSScreen.screens.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) {
+            let surface=GestureSurface(contentRect:screen.frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+            surface.ownerPanel=p;surface.isOpaque=false;surface.hasShadow=false
+            surface.backgroundColor=NSColor.black.withAlphaComponent(0.012)
+            surface.level=p.level;surface.collectionBehavior=p.collectionBehavior
+            surface.hidesOnDeactivate=false;surface.isReleasedWhenClosed=false
+            p.surface=surface
+            surface.orderFrontRegardless()
+        }
+        p.makeKeyAndOrderFront(nil)
+    }
+    static func history(_ memory:Memory,_ focus:Focus){
+        guard !focus.secure else{return}
+        let entries=Shelf.entries(memory.current()?.text,memory.pins,memory.items.map(\.text))
+        let media=ClipboardKind.media(.general)
+        show(Shelf(memory:memory,focus:focus,entries:entries,media:media),height:Shelf.height(entries.count)+(media==nil ? 0:30),at:focus.anchor)
+    }
+}
+
+struct Shell:ViewModifier {
+    @Environment(\.accessibilityReduceMotion) var still
+    func body(content:Content)->some View {
+        content.background(Color(white:0.075))
+            .clipShape(RoundedRectangle(cornerRadius:21,style:.continuous))
+            .overlay(RoundedRectangle(cornerRadius:21,style:.continuous).strokeBorder(.white.opacity(0.2)))
+            .environment(\.colorScheme,.dark)
+    }
+}
+
+struct FlyoutHeader:View {
+    let icon:String,title:String
+    var body:some View {
+        HStack(spacing:9){
+            Image(systemName:icon).font(.system(size:15,weight:.medium))
+            Text(title).font(.system(size:14,weight:.semibold))
+            Spacer()
+            Button{Flyout.active?.dismiss()}label:{Image(systemName:"xmark").frame(width:24,height:24)}
+                .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Закрыть")
+        }
+    }
+}
+
+struct Shelf:View {
+    @ObservedObject var memory:Memory
+    let focus:Focus,entries:[String]
+    var media:String?=nil
+    @State private var pointer:CGPoint?
+    @State private var removed=Set<String>()
+    @Namespace private var marker
+    @Environment(\.accessibilityReduceMotion) var still
+    @State var index=0
+    @State var query=""
+    @FocusState var searching:Bool
+    static func height(_ count:Int)->CGFloat {CGFloat(133+max(2,min(count,6))*40)}
+    static func entries(_ current:String?,_ pins:[String],_ items:[String])->[String]{
+        var seen=Set<String>()
+        return ([current].compactMap{$0}+pins+items).filter{valid($0) && seen.insert($0).inserted}
+    }
+    var matches:[String] {entries.filter{!removed.contains($0) && (query.isEmpty || $0.localizedCaseInsensitiveContains(query))}}
+    func choose(_ value:String){
+        Flyout.active?.dismiss()
+        if focus.canWrite {focus.paste(value)} else {memory.copy(value)}
+    }
+    func row(_ i:Int,_ value:String)->some View {
+        Button{choose(value)}label:{
+            HStack(spacing:10){
+                Image(systemName:memory.pins.contains(value) ? "pin":ClipboardKind.icon(value)).frame(width:16)
+                Text(Clip(text:value).title).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength:0)
+                if index==i {Image(systemName:"return")}
+            }.padding(.horizontal,12).frame(height:38)
+            .foregroundColor(index==i ? .black:.white)
+            .background {
+                if index==i {Capsule().fill(.white).matchedGeometryEffect(id:"selection",in:marker)}
+            }
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).id(i) 
+        .onContinuousHover {phase in
+            guard case .active=phase else{return}
+            let point=NSEvent.mouseLocation
+            if let pointer,hypot(point.x-pointer.x,point.y-pointer.y)<4 {return}
+            pointer=nil
+            index=i
+        }
+        .help(String(value.prefix(600)))
+        .contextMenu {
+            if let action=DataAction.detect(value) {
+                Button(action.title){Flyout.active?.dismiss();action.open()}
+            }
+            Button(memory.pins.contains(value) ? "Открепить":"Закрепить"){memory.togglePin(value)}
+            if memory.items.contains(where:{$0.text==value}) {
+                Button("Удалить из истории",role:.destructive){
+                    memory.items.removeAll{$0.text==value}
+                    memory.save()
+                    if !memory.pins.contains(value) && memory.current()?.text != value {
+                        removed.insert(value)
+                        index=min(index,max(0,matches.count-1))
+                    }
+                }
+            }
+        }
+    }
+    var body:some View {
+        VStack(spacing:8){
+            FlyoutHeader(icon:"doc.on.clipboard",title:"Буфер")
+            if let media {
+                Label(media+"  ·  Оригинал в системном буфере",systemImage:"photo.on.rectangle")
+                    .font(.caption).foregroundStyle(.secondary).frame(height:22)
+            }
+            HStack {
+                Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
+                TextField("Найти фрагмент",text:$query).textFieldStyle(.plain).focused($searching)
+                    .onSubmit {if matches.indices.contains(index){choose(matches[index])}}
+                    .onChange(of:query){_ in pointer=NSEvent.mouseLocation;index=0}
+                Text(String(matches.count)).monospacedDigit().foregroundStyle(.secondary)
+            }.padding(.horizontal,10).frame(height:30).background(.white.opacity(0.08),in:Capsule())
+            if matches.isEmpty {
+                Text(entries.isEmpty ? "Скопируй текст или ссылку":"Нет совпадений").foregroundStyle(.secondary).frame(maxHeight:.infinity)
+            } else {
+                ScrollViewReader {proxy in
+                    ScrollView {
+                        LazyVStack(spacing:2) {
+                            ForEach(Array(matches.enumerated()),id:\.offset){i,value in
+                                row(i,value)
+                            }
+                        }.animation(still ? nil:.easeOut(duration:0.085),value:index)
+                    }.onChange(of:index){i in withAnimation(still ? nil:.easeOut(duration:0.105)){proxy.scrollTo(i)}}.onChange(of:query){_ in proxy.scrollTo(0,anchor:.top)}
+                }
+            }
+            HStack {
+                Text("↑ ↓   Выбор").foregroundStyle(.secondary)
+                Spacer()
+                Text(focus.canWrite ? (focus.range.length>0 && !focus.inferred ? "→ / ↩  Заменить выделение":"→ / ↩  Вставить"):"→ / ↩  Скопировать")
+            }.font(.caption).padding(.horizontal,5)
+        }.padding(14).onAppear {
+            searching=true
+            Flyout.active?.confirm={
+                if matches.indices.contains(index){choose(matches[index])}
+            }
+            Flyout.active?.moveSelection={step in
+                pointer=NSEvent.mouseLocation
+                let next=max(0,min(matches.count-1,index+step))
+                guard next != index else{return}
+                index=next
+                if prefs.bool(forKey:"haptic"){NSHapticFeedbackManager.defaultPerformer.perform(.alignment,performanceTime:.now)}
+            }
+        }
+    }
+}
+
+enum InputLanguage {
+    static func language(_ source:TISInputSource)->String? {
+        guard let ptr=TISGetInputSourceProperty(source,kTISPropertyInputSourceLanguages) else{return nil}
+        return (Unmanaged<NSArray>.fromOpaque(ptr).takeUnretainedValue() as? [String])?.first
+    }
+    static var next:String {
+        guard let source=TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else{return "en"}
+        return language(source)=="en" ? "ru":"en"
+    }
+    static func select(_ lang:String){
+        let query=[kTISPropertyInputSourceIsSelectCapable as String:true,kTISPropertyInputSourceCategory as String:kTISCategoryKeyboardInputSource as String] as CFDictionary
+        if let sources=TISCreateInputSourceList(query,false)?.takeRetainedValue() as? [TISInputSource] {
+            for source in sources where language(source)==lang {
+                if TISSelectInputSource(source)==noErr {Quick.feedback("Раскладка · "+lang.uppercased());return}
+            }
+        }
+        Quick.feedback("Добавь раскладку "+lang.uppercased()+" в macOS")
+    }
+}
