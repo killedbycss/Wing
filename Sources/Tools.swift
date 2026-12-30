@@ -60,6 +60,9 @@ enum Quick {
     static func feedback(_ text:String) {
         let success=["Скопировано","Закреплено","Откреплено","PNG сохранён","QR-код скопирован"].contains(text)
         if success && prefs.bool(forKey:"hideSuccess"){return}
+        if text.contains("редактор") || text.contains("Редактор") {WingPrivacy.error(.editor)}
+        if text.contains("буфер") && text.contains("недоступ") {WingPrivacy.error(.board)}
+        if text.contains("открыть ссылку") {WingPrivacy.error(.link)}
         Notice.show(text,symbol:success ? "checkmark":text.hasPrefix("Раскладка") ? "keyboard":"info")
     }
 }

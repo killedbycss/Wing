@@ -10,14 +10,14 @@ struct Welcome:View {
     @Environment(\.accessibilityReduceMotion) var reduce
     let examples=[
         ("keyboard","Раскладка","ghbdtn vbh","привет мир","Дважды нажми ⌘ после фразы с ошибкой в раскладке. В поддерживаемом поле продолжай печатать с того же места."),
-        ("character.bubble","Перевод","До встречи!","See you!","Выдели текст и выбери перевод. Проверь результат и проведи вправо для замены."),
+        ("character.bubble","Перевод","До встречи!","See you!","Выдели текст и выбери перевод. Проверь результат и подтверди замену свайпом."),
         ("doc.on.clipboard","Буфер","Tab в крыле","Найти и вставить","Открой буфер, начни печатать для поиска и выбери фрагмент. Историю можно включить в настройках."),
         ("video","Контекст","Ссылка Zoom","Войти во встречу","Скопируй приглашение и вызови Wing. Для адресов и дат доступны Карты и Календарь."),
         ("iphone","С iPhone","Скопировать на iPhone","Вставить на Mac","Скопируй текст на iPhone и открой буфер Wing на Mac. Нужен настроенный Универсальный буфер обмена Apple.")
     ]
     var body:some View {
         Group {
-            if page==1 {
+            if page==3 {AccessStep{page=1}} else if page==1 {
                 LessonView(lesson:lesson,done:done,next:{page=2})
             } else {
                 VStack(alignment:.leading,spacing:22){
@@ -26,8 +26,8 @@ struct Welcome:View {
                     if page==0 {opening} else {features}
                     Spacer()
                     HStack(spacing:22) {
-                        Button(page==0 ? "Начать тренировку":"Готово"){
-                            if page==0 {page=1} else {done()}
+                        Button(page==0 ? "Настроить доступ":"Готово"){
+                            if page==0 {page=3} else {done()}
                         }.buttonStyle(.plain).font(.system(size:14,weight:.semibold)).foregroundStyle(.black)
                             .padding(.horizontal,20).frame(height:40).background(.white,in:RoundedRectangle(cornerRadius:11))
                         if page==0 {Button("Пропустить",action:done).buttonStyle(.plain).foregroundStyle(.secondary)}
@@ -41,7 +41,7 @@ struct Welcome:View {
         HStack(spacing:36){
             VStack(alignment:.leading,spacing:18){
                 Text("Команды рядом\nс курсором").font(.system(size:36,weight:.semibold)).tracking(-1)
-                Text("Wing подбирает действия для текста, ссылок и буфера обмена прямо там, где ты работаешь.").font(.system(size:18)).lineSpacing(4).foregroundStyle(.secondary)
+                Text("Wing подбирает действия для текста, ссылок и буфера обмена рядом с курсором. Для замены текста включи Универсальный доступ.").font(.system(size:18)).lineSpacing(4).foregroundStyle(.secondary)
             }.frame(width:308,alignment:.leading)
             WingSample()
         }

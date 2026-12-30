@@ -16,7 +16,7 @@ final class Memory:ObservableObject {
     private var interactive=false
     func storageKey()throws->SymmetricKey {
         if let key {return key}
-        let existing=prefs.data(forKey:"sealedPins") != nil || prefs.data(forKey:"sealedSchedule") != nil || FileManager.default.fileExists(atPath:Self.mediaURL.path) || FileManager.default.fileExists(atPath:archiveURL.path)
+        let existing=prefs.data(forKey:"sealedMetadata") != nil || prefs.data(forKey:"sealedPins") != nil || prefs.data(forKey:"sealedSchedule") != nil || FileManager.default.fileExists(atPath:Self.mediaURL.path) || FileManager.default.fileExists(atPath:archiveURL.path)
         let newKey=try Vault.key(create:!existing,interactive:interactive)
         key=newKey
         return newKey
@@ -30,11 +30,24 @@ final class Memory:ObservableObject {
     }
     let shortcut = "Wing"
     let lesson=Lesson()
+    @Published var labels=[String:PinDetails]()
+    @Published var queue=[BoardRecord]() {
+        didSet {
+            if let item=(NSApp.delegate as? Wing)?.status {
+                item.length=queue.isEmpty ? NSStatusItem.squareLength:NSStatusItem.variableLength
+                item.button?.imagePosition=queue.isEmpty ? .imageOnly:.imageLeading
+                item.button?.title=queue.isEmpty ? "":String(queue.count)
+                item.button?.setAccessibilityLabel(queue.isEmpty ? "Wing":"Wing, в очереди "+String(queue.count))
+            }
+        }
+    }
     @Published var live:BoardRecord?
     @Published var objects=[BoardRecord]()
     @Published var pinnedObjects=[BoardRecord]()
+    @Published var incoming:Reminder?
     @Published var reminders=[Reminder]()
     var liveVersion = -1
+    var expirationCheck=Date.distantPast
     var nextCheck=Date.distantPast
     var observers=0
     func watchBoard(_ visible:Bool) {
@@ -89,6 +102,9 @@ final class Memory:ObservableObject {
             } else if let legacy=prefs.stringArray(forKey:"pins"){
                 try storePins(legacy)
             }
+            if let data=prefs.data(forKey:"sealedMetadata") {
+                labels=try JSONDecoder().decode([String:PinDetails].self,from:Vault.open(data,storageKey(),"metadata"))
+            }
             if fm.fileExists(atPath:Self.mediaURL.path) {
                 let data=try Vault.open(Data(contentsOf:Self.mediaURL),storageKey(),"objects")
                 pinnedObjects=try PropertyListDecoder().decode([BoardRecord].self,from:data)
@@ -109,6 +125,7 @@ final class Memory:ObservableObject {
             }
             for clip in recent.reversed() {insert(clip,into:&items)}
         } catch {
+            WingPrivacy.error(.storage)
             locked=true
             message="Архив закрыт. Доступ можно разрешить вручную."
             Quick.feedback("Хранилище Wing недоступно")
@@ -116,6 +133,7 @@ final class Memory:ObservableObject {
     }
     func start(){
         restore()
+        expire()
         timer = Timer.scheduledTimer(withTimeInterval:0.4,repeats:true) { [weak self] _ in self?.poll() }
         timer?.tolerance = 0.08
     }
@@ -129,8 +147,9 @@ final class Memory:ObservableObject {
             } else {live=nil;liveVersion = -1}
             handleCopy(pb)
         }
-        checkSchedule()
-        if prefs.bool(forKey:"deletions") {
+        if Date()>=expirationCheck {expire();expirationCheck=Date().addingTimeInterval(10)}
+        if !WingPrivacy.paused {checkSchedule()}
+        if prefs.bool(forKey:"deletions") && !WingPrivacy.blocked(1) {
             let pending=watcher.pending
             let now=ProcessInfo.processInfo.systemUptime
             if let text=watcher.sample(),let (field,selection,count,_)=pending {
@@ -141,9 +160,9 @@ final class Memory:ObservableObject {
     // Automatic URL suggestions need only the system URL representation.
     // Plain text stays opt-in for background inspection.
     private func handleCopy(_ pb:NSPasteboard) {
-        let capture=prefs.bool(forKey:"capture")
-        let offer = !prefs.bool(forKey:"muteCopy") && prefs.bool(forKey:"offerShelf")
-        let zoom = !prefs.bool(forKey:"muteCopy") && prefs.bool(forKey:"offerZoom")
+        let capture=prefs.bool(forKey:"capture") && !WingPrivacy.blocked(1)
+        let offer = !WingPrivacy.blocked(2) && !prefs.bool(forKey:"muteCopy") && prefs.bool(forKey:"offerShelf")
+        let zoom = !WingPrivacy.blocked(2) && !prefs.bool(forKey:"muteCopy") && prefs.bool(forKey:"offerZoom")
         guard capture || offer || zoom,Self.readable(pb),
               NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.Passwords" else{return}
         let record=(capture || offer) ? (liveVersion==change ? live:BoardRecord.capture(pb)):nil
@@ -153,7 +172,7 @@ final class Memory:ObservableObject {
         let generation=change
         let link=record?.plain.flatMap{Clip(text:$0).webLink} ?? (zoom ? Self.urlInvite(from:pb):nil)
         if let link,let url=link.url,(link.meeting=="Zoom" ? zoom:offer) {
-            let target=Wheel.application(link,url)
+            let target=LinkOpener.preferBrowser(link) ? nil:Wheel.application(link,url)
             let art=target?.artwork ?? (target==nil ? LinkOpener.artwork(for:.browser(url)):nil)
             Notice.show(target?.title ?? "Открыть в браузере",detail:"Скопировано · "+(url.host ?? "Ссылка"),
                         symbol:target?.symbol ?? "globe",artwork:art,kind:.copy){
@@ -231,7 +250,7 @@ final class Memory:ObservableObject {
         guard pb.setString(str,forType:.string) else {message="Буфер недоступен";return}
         change = pb.changeCount
         if observers>0 {refreshBoard()}
-        if prefs.bool(forKey:"capture"){add(Clip(text:str))}
+        if prefs.bool(forKey:"capture") && !WingPrivacy.blocked(1){add(Clip(text:str))}
         message = "Скопировано"
         Quick.feedback("Скопировано")
     }

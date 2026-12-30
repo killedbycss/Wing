@@ -14,8 +14,10 @@ final class Lesson:ObservableObject {
     @Published var result=""
     @Published var direction=0
     @Published var finished=false
-    let choices=["Закрепить","Буфер","Перевести → hello"]
-    var sample:String {finished ? "hello":"привет"}
+    @Published var exercise=0
+    var actionName:String {["Перевести","Файлы","Напомнить"][exercise]}
+    var choices:[String] {["Закрепить","Буфер",["Перевести → hello","Файлы → 2 объекта","Напомнить → 10:00"][exercise]]}
+    var sample:String {finished ? ["hello","2 файла выбраны","Показ в 10:00"][exercise]:["привет","Макет.png + 1","Встреча команды"][exercise]}
     var stroke=Stroke()
     var taps=DoubleTap()
     var movement=0
@@ -53,17 +55,18 @@ final class Lesson:ObservableObject {
         case .turn(let n):
             let next=min(2,max(0,selection+n))
             guard next != selection else{return}
-            selection=next
+            selection=next;Spoken.say(choices[next]+", "+String(next+1)+" из 3")
         case .cancel:
             visible=false
             result="Отменено. Вызови Wing ещё раз."
         case .accept:
             guard selection==2 else {
-                result="Сначала выбери «Перевести»."
+                result="Сначала выбери «"+actionName+"»."
                 return
             }
-            visible=false;finished=true;result="Учебный перевод готов"
+            visible=false;finished=true;result="Упражнение пройдено"
         }
+        if !result.isEmpty {Spoken.say(result)}
         if practicing && prefs.bool(forKey:"haptic"){
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment,performanceTime:.now)
         }
@@ -72,8 +75,8 @@ final class Lesson:ObservableObject {
     func indicate(_ event:Dial.Event) {
         switch event {
         case .turn(let n):direction=n
-        case .accept:direction=2
-        case .cancel:direction = -2
+        case .accept:direction=prefs.bool(forKey:"confirmLeft") ? -2:2
+        case .cancel:direction=prefs.bool(forKey:"confirmLeft") ? 2:-2
         }
         movement+=1
         let tick=movement
@@ -119,7 +122,7 @@ extension Stroke {
         if !e.hasPreciseScrollingDeltas {
             return feed(x:0,y:-e.scrollingDeltaY,time:e.timestamp,threshold:1,discrete:true,list:list)
         }
-        return feed(x:multiplier*e.scrollingDeltaX,y:sign*multiplier*e.scrollingDeltaY,time:e.timestamp,threshold:prefs.double(forKey:"sensitivity"),begin:e.phase.contains(.began),list:list)
+        return feed(x:(prefs.bool(forKey:"confirmLeft") ? -1.0:1.0)*multiplier*e.scrollingDeltaX,y:sign*multiplier*e.scrollingDeltaY,time:e.timestamp,threshold:prefs.double(forKey:"sensitivity"),begin:e.phase.contains(.began),list:list)
     }
 }
 
@@ -129,6 +132,7 @@ struct LessonView:View {
     @Environment(\.accessibilityReduceMotion) var still
     @Environment(\.controlActiveState) var activeState
     var done:()->Void
+    @AppStorage("confirmLeft") var left=false
     var key:String {trigger==0 ? "⌘":"⌃"}
     var opener:String {
         if trigger==3 {return "Нажми "+Shortcut.label}
@@ -137,11 +141,11 @@ struct LessonView:View {
     }
     var next:(()->Void)?=nil
     var explanation:String {
-        if lesson.finished {return "В редакторе сначала проверь перевод. Свайп влево или Esc отменяет замену."}
+        if lesson.finished {return ["Перед заменой проверь перевод. Esc отменяет действие.","В буфере открой группу и выбери нужный файл.","Добавь свою ссылку на вкладке «Расписание»."][lesson.exercise]}
         if !lesson.visible {return opener+", чтобы открыть учебное меню."}
-        if lesson.selection==2 {return "Проведи двумя пальцами вправо или нажми ↩, чтобы подтвердить перевод."}
+        if lesson.selection==2 {return "Проведи двумя пальцами "+(left ? "влево":"вправо")+" или нажми ↩."}
         if !lesson.result.isEmpty {return lesson.result+" Нажми ↓."}
-        return "Прокрути двумя пальцами до «Перевести» или нажми ↓."
+        return "Прокрути двумя пальцами до «"+lesson.actionName+"» или нажми ↓."
     }
     func advance(){
         if lesson.finished {(next ?? done)()} else {lesson.invoke()}
@@ -206,7 +210,7 @@ struct LessonView:View {
 
                 }
             }.frame(width:305,alignment:.leading).padding(.leading,40).padding(.top,49).padding(.bottom,37)
-            DeviceView(model:lesson,stage:lesson.finished ? 4:lesson.visible ? (lesson.selection==2 ? 3:1):0,hero:true)
+            DeviceView(model:lesson,stage:lesson.finished ? 4:lesson.visible ? (lesson.selection==2 ? (left ? 2:3):1):0,hero:true)
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
         }.frame(width:750,height:518).background(Color(red:0.032,green:0.036,blue:0.043))
         .environment(\.colorScheme,.dark)

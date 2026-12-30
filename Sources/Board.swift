@@ -15,6 +15,7 @@ struct BoardRecord: Codable, Identifiable {
     let payload:[[String:Data]]
     let files:[URL]
     let date:Date
+    var sizes:[Int?]?=nil
 
     static let limit=24*1024*1024
     var bytes:Int {payload.reduce(0){$0+$1.values.reduce(0){$0+$1.count}}}
@@ -112,7 +113,7 @@ struct BoardRecord: Codable, Identifiable {
             info=(UTType(name)?.localizedDescription ?? name)+" · "+amount
         }
         return Self(id:id,kind:kind,title:title,info:info,plain:kind == .formatted ? text:nil,
-                    payload:data,files:files,date:Date())
+                    payload:data,files:files,date:Date(),sizes:files.map(Self.size))
     }
 
     func restore(to board:NSPasteboard)->Bool {
@@ -180,7 +181,9 @@ extension Memory {
     var rows:[BoardRecord] {
         var seen=Set<String>()
         let history=items.map{BoardRecord.string($0.text,date:$0.date)}+objects
-        let merged=[live].compactMap{$0}+pinnedObjects+pins.map{BoardRecord.string($0)}+history.sorted{$0.date>$1.date}
+        let pinned=pinnedObjects+pins.map{BoardRecord.string($0)}
+        let grouped=pinned.sorted {group($0).localizedStandardCompare(group($1)) == .orderedAscending}
+        let merged=[live].compactMap{$0}+grouped+history.sorted{$0.date>$1.date}
         return merged.filter{seen.insert($0.id).inserted}
     }
     func pinned(_ r:BoardRecord)->Bool {
@@ -190,7 +193,7 @@ extension Memory {
     func subtitle(_ record:BoardRecord)->String {
         var parts=[String]()
         if live?.id==record.id {parts.append("macOS")}
-        if pinned(record) {parts.append("Закреплено")}
+        if pinned(record) {parts.append(group(record).isEmpty ? "Закреплено":group(record))}
         if parts.isEmpty {parts.append(record.date.formatted(date:.omitted,time:.shortened))}
         parts.append(record.info)
         return parts.joined(separator:" · ")
@@ -221,6 +224,13 @@ extension Memory {
         guard next.count<=30,next.reduce(0,{$0+$1.bytes})<=64*1024*1024 else{
             Quick.feedback("Лимит закреплений · 30 объектов или 64 МБ");return
         }
+        if writeObjects(next) {
+            if !add && labels[r.key] != nil {label(r,as:PinDetails())}
+            Quick.feedback(add ? "Закреплено":"Откреплено")
+        }
+    }
+    func writeObjects(_ next:[BoardRecord])->Bool {
+        guard !locked else{return false}
         do {
             let url=Self.mediaURL
             try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
@@ -228,9 +238,8 @@ extension Memory {
             encoder.outputFormat = .binary
             let data=try Vault.seal(encoder.encode(next),storageKey(),"objects")
             try data.write(to:url,options:.atomic)
-            pinnedObjects=next
-            Quick.feedback(add ? "Закреплено":"Откреплено")
-        } catch {Quick.feedback("Не удалось изменить закрепления")}
+            pinnedObjects=next;return true
+        } catch {Quick.feedback("Не удалось изменить закрепления");return false}
     }
     @discardableResult func select(_ r:BoardRecord,focus:Focus=Focus())->Bool {
         guard !focus.secure else{return false}
@@ -239,6 +248,7 @@ extension Memory {
             Quick.feedback("Буфер изменился. Выбери запись ещё раз.")
             return false
         }
+        let previous=live ?? (focus.canWrite && r.plain != nil ? BoardRecord.capture(board):nil)
         if live?.id != r.id {
             guard r.restore(to:board) else{Quick.feedback("Объект недоступен. Проверь исходные файлы.");return false}
             change=board.changeCount
@@ -246,7 +256,15 @@ extension Memory {
             if observers>0 {live=r} else {live=nil;liveVersion = -1}
         }
         if focus.canWrite,let text=r.plain {
-            return focus.write(text,to:focus.target)
+            let success=focus.write(text,to:focus.target)
+            if success,let previous,previous.id != r.id,previous.reusable {
+                let generation=board.changeCount
+                Notice.show("Вернуть прошлую копию",detail:"Текст вставлен",symbol:"arrow.uturn.backward",kind:.hint){[weak self] in
+                    guard let self,self.board.changeCount==generation else{Quick.feedback("Буфер уже изменился");return}
+                    if previous.restore(to:self.board){self.change=self.board.changeCount;self.refreshBoard()}
+                }
+            }
+            return success
         }
         if !prefs.bool(forKey:"hideSuccess") {
             Notice.show(r.isText ? "Скопировано":"В буфере macOS · Вставить ⌘V")

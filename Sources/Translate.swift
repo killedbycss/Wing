@@ -10,82 +10,10 @@ enum LanguageTool {
     }
     static func run(_ text:String,_ memory:Memory,focus:Focus=Focus()) {
         guard !focus.secure else{return}
-        Flyout.show(TranslationCard(source:text,memory:memory,focus:focus),height:286,at:focus.anchor)
+        Flyout.show(TranslationReview(source:text,memory:memory,focus:focus),height:396,at:focus.anchor)
     }
 
 }
-struct TranslationCard:View {
-    let source:String
-    let memory:Memory
-    let focus:Focus
-    @State private var output=""
-    @State private var failure=""
-    @State private var attempt=0
-    @State private var reverse=false
-    var toEnglish:Bool {source.range(of:"[А-Яа-яЁё]",options:.regularExpression) != nil ? !reverse:reverse}
-    var body:some View {
-        VStack(alignment:.leading,spacing:10){
-            FlyoutHeader(icon:"character.bubble",title:"Перевод")
-            HStack {
-                Text(toEnglish ? "RU   →   EN":"EN   →   RU").font(.system(size:12,weight:.semibold,design:.monospaced))
-                Spacer()
-                Button("Сменить направление"){reverse.toggle();restart()}.buttonStyle(.plain).foregroundStyle(.secondary)
-            }
-            Text(source).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
-            Divider()
-            if #available(macOS 15.0,*) {
-                Group {
-                    if !output.isEmpty {
-                        ScrollView {Text(output).font(.system(size:17)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}
-                    } else if failure.isEmpty { ProgressView("Перевожу…").controlSize(.small) }
-                    else {Text(failure).lineLimit(3).foregroundStyle(.secondary)}
-                }.frame(maxWidth:.infinity,alignment:.leading)
-                .background {
-                    Color.clear.frame(width:1,height:1).translationTask(source:Locale.Language(identifier:toEnglish ? "ru":"en"),target:Locale.Language(identifier:toEnglish ? "en":"ru")){session in
-                        let id=attempt
-                        do {
-                            let translated=try await session.translate(source)
-                            if !Task.isCancelled && id==attempt {output=translated.targetText;if output.isEmpty {failure="Нет перевода"}}
-                        }catch{if !Task.isCancelled && id==attempt {failure="Системный перевод недоступен. Проверь языковые пакеты macOS или повтори попытку."}}
-                    }.id(attempt)
-                }
-            } else {Text("Для встроенного перевода нужна macOS 15 или новее.")}
-            Spacer(minLength:0)
-            HStack{
-                if !failure.isEmpty {Button("Повторить"){restart()}}
-                if output.isEmpty {
-                    Button("Google Переводчик ↗"){
-                        var c=URLComponents(string:"https://translate.google.com/")!
-                        c.queryItems=[URLQueryItem(name:"sl",value:"auto"),URLQueryItem(name:"tl",value:toEnglish ? "en":"ru"),URLQueryItem(name:"text",value:source)]
-                        if let url=c.url {NSWorkspace.shared.open(url)}
-                    }.help("Передать текст в Google только после нажатия")
-                } else {
-                    if focus.canWrite {
-                        Button("Скопировать"){Flyout.active?.dismiss();memory.copy(output)}.buttonStyle(.plain)
-                    } else {
-                        Button("→  Скопировать",action:confirm).keyboardShortcut(.defaultAction)
-                    }
-                    Spacer()
-                    if focus.canWrite {
-                        Button(action:confirm) {
-                            Label(focus.whole ? "Заменить всё":focus.inferred ? "Заменить строку":"Заменить",systemImage:"arrow.right")
-                                .font(.system(size:13,weight:.semibold)).foregroundStyle(.black)
-                                .padding(.horizontal,14).frame(height:32).background(.white,in:Capsule())
-                        }.buttonStyle(.plain).keyboardShortcut(.defaultAction)
-                    }
-                }
-            }
-        }.padding(16).frame(width:364,height:286)
-        .onAppear {Flyout.active?.confirm=confirm}
-    }
-    func confirm(){
-        guard !output.isEmpty else{return}
-        Flyout.active?.dismiss()
-        if focus.canWrite {focus.replaceTranslation(output)} else {memory.copy(output)}
-    }
-    func restart(){output="";failure="";attempt+=1}
-}
-
 struct Focus {
     var secure=false, editing=false, unknown=false
     var clip:Clip?
@@ -297,14 +225,19 @@ struct Focus {
     }
     func paste(_ text:String){_ = write(text,to:target)}
     func replaceTranslation(_ text:String){_ = write(text,to:range)}
-    @discardableResult func write(_ value:String,to destination:CFRange)->Bool {
+    @discardableResult func write(_ value:String,to destination:CFRange,undo:Bool=true)->Bool {
+        let previous=undo && destination.length>0 ? snapshot():nil
+        var success=false
+        defer {if success {offerUndo(before:previous,span:destination,value:value)}}
         if let local {
             let selection=local.selectedRange()
             var now=Focus.fromValue(local.string,CFRange(location:selection.location,length:selection.length),whole:whole)
             now.local=local
             guard valid(value),sameContext(now),local.window?.isVisible==true,
                   local.window?.firstResponder===local else{Quick.feedback("Поле изменилось");return false}
+            guard destination.location>=0,destination.length>=0,destination.location+destination.length<=local.string.utf16.count else{return false}
             local.insertText(value,replacementRange:NSRange(location:destination.location,length:destination.length))
+            success=true
             return true
         }
         guard valid(value),sameContext(Focus.read(beforeCaret:true,whole:whole)),let el=element else{
@@ -330,6 +263,7 @@ struct Focus {
             if move,let selection=AXValueCreate(.cfRange,&old){AXUIElementSetAttributeValue(el,kAXSelectedTextRangeAttribute as CFString,selection)}
             Quick.feedback("Редактор запретил замену");return false
         }
+        success=true
         return true
     }
     func correction(_ text:String)->String {
@@ -337,14 +271,16 @@ struct Focus {
         return Quick.layout(text)
     }
     func correct(_ text:String,_ memory:Memory,prepared:String?=nil) {
-        let replacement=prepared ?? correction(text)
+        let replacement=Glossary.current.protect(typedPrefix ?? text,prepared ?? correction(text))
         guard canWrite else{memory.copy(replacement);return}
         guard replacement != (typedPrefix ?? text) else{return}
         if inferred || whole {
+            let before=snapshot()
             guard directCorrection(replacement) else {
                 LanguageTool.suggest("Скопировать исправление","doc.on.doc",anchor){memory.copy(replacement)}
                 return
             }
+            offerUndo(before:before,span:typedPrefix==nil ? range:CFRange(location:0,length:replacement.utf16.count),value:replacement)
         } else if !write(replacement,to:range) {return}
         (NSApp.delegate as? Wing)?.silenceLanguageUntil=ProcessInfo.processInfo.systemUptime+0.8
         let lang=replacement.last(where:{$0.isLetter})?.isASCII==true ? "en":"ru"

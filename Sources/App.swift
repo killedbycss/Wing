@@ -38,14 +38,16 @@ final class Wing:NSObject,NSApplicationDelegate {
         win.title="Wing"
         win.contentView = NSHostingView(rootView:Dashboard(memory:memory))
         win.center()
-        if !prefs.bool(forKey:"intro07") {show()}
+        if !prefs.bool(forKey:"intro07") || (!AXIsProcessTrusted() && !prefs.bool(forKey:"accessIntro17")) {
+            prefs.set(true,forKey:"accessIntro17");show()
+        }
     }
     @objc func show(){NSApp.activate(ignoringOtherApps:true);win.makeKeyAndOrderFront(nil)}
     @objc func quit(){NSApp.terminate(nil)}
     func applicationWillTerminate(_ notification:Notification){worker.sync{}}
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{show();return true}
     @objc func toggle(){
-        guard !fnActive else{return}
+        guard !fnActive,!WingPrivacy.blocked(4) else{return}
         if studying {
             guard memory.lesson.practicing else{return}
             memory.lesson.pressed=true
@@ -57,7 +59,7 @@ final class Wing:NSObject,NSApplicationDelegate {
     var pending:UUID?
     func open() { invoke(quick:false) }
     func invoke(quick:Bool) {
-        guard !fnActive else{return}
+        guard !fnActive,!WingPrivacy.blocked(4) else{return}
         if let active=Flyout.active {active.dismiss();return}
         Notice.dismiss()
         if pending != nil {pending=nil;return}
@@ -78,7 +80,7 @@ final class Wing:NSObject,NSApplicationDelegate {
             }
         }
         DispatchQueue.main.asyncAfter(deadline:.now()+1.6){
-            if self.pending==token {self.pending=nil;Quick.feedback("Редактор не ответил")}
+            if self.pending==token {self.pending=nil;WingPrivacy.error(.editor);Quick.feedback("Редактор не ответил")}
         }
     }
     func resolve(_ focus:Focus,quick:Bool){
@@ -109,6 +111,6 @@ final class Wing:NSObject,NSApplicationDelegate {
         p.contentView=w
         panel=p
         p.makeKeyAndOrderFront(nil)
-        p.makeFirstResponder(w)
+        p.makeFirstResponder(w);w.announce()
     }
 }

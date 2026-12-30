@@ -30,6 +30,8 @@ struct NoticeCard: View {
     var symbol="checkmark"
     var artwork: NSImage? = nil
     var action: (() -> Void)? = nil
+    var clock:NoticeClock?=nil
+    var extras:[NoticeExtra]=[]
     var dismiss: () -> Void = {}
     var hover: (Bool) -> Void = {_ in}
     var face: some View {
@@ -59,11 +61,15 @@ struct NoticeCard: View {
         HStack(spacing:12) {
             if let action {
                 Button(action:action){face}.buttonStyle(.plain)
+                if !extras.isEmpty {
+                    Menu {ForEach(extras.indices,id:\.self){i in Button(extras[i].title){dismiss();extras[i].run()}}} label:{Image(systemName:"ellipsis.circle")}
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Ещё")
+                }
                 Divider().frame(height:22)
                 Button(action:dismiss){
                     Image(systemName:"xmark").font(.system(size:11,weight:.bold))
                         .foregroundStyle(.white).frame(width:24,height:24).background(.white.opacity(0.12),in:Circle())
-                }.buttonStyle(.plain).accessibilityLabel("Закрыть")
+                }.buttonStyle(.plain).overlay{if let clock {Countdown(clock:clock)}}.accessibilityLabel("Закрыть")
             } else {face}
         }.padding(.leading,13).padding(.trailing,action == nil ? 18:13)
         .padding(.vertical,11)
@@ -76,8 +82,10 @@ struct NoticeCard: View {
 final class Notice {
     enum Kind {case feedback, copy, hint, meeting}
     static var active: Notice?
+    let clock=NoticeClock()
     var hovered=false
     private var timer: Timer?
+    private(set) var primaryAction:(()->Void)?
     let kind: Kind
     let panel: NSPanel
     init(_ kind: Kind) {
@@ -94,6 +102,7 @@ final class Notice {
         guard let old=active, kind==nil || old.kind==kind else{return}
         active=nil
         old.timer?.invalidate()
+        old.primaryAction=nil
         old.panel.ignoresMouseEvents=true
         old.fade(out:true)
     }
@@ -107,18 +116,27 @@ final class Notice {
             p.setFrame(raised,display:false)
             p.orderFrontRegardless()
         }
+        // A dismissal can interrupt the entrance before AppKit commits it.
+        // Each notice owns its panel, so a late callback cannot hide the next one.
+        func retire() {
+            guard out,p.contentView != nil else{return}
+            p.orderOut(nil)
+            p.contentView=nil
+        }
+        if out {DispatchQueue.main.asyncAfter(deadline:.now()+0.24){retire()}}
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration=reduce ? 0.08:(out ? 0.15:0.21)
             ctx.timingFunction=CAMediaTimingFunction(name:.easeOut)
             p.animator().alphaValue=out ? 0:1
             p.animator().setFrame(out ? raised:target,display:true)
         } completionHandler: {
-            if out {p.orderOut(nil);p.contentView=nil}
+            retire()
         }
     }
 
     static func show(_ title:String, detail:String?=nil, symbol:String="checkmark", artwork:NSImage?=nil,
-                     kind:Kind = .feedback, point:CGPoint=NSEvent.mouseLocation, action:(()->Void)?=nil) {
+                     kind:Kind = .feedback, point:CGPoint=NSEvent.mouseLocation, extras:[NoticeExtra]=[],action:(()->Void)?=nil) {
+        guard !WingPrivacy.paused,kind == .feedback || !WingPrivacy.blocked(2) else{return}
         if active?.kind == .meeting && (kind == .copy || kind == .hint) {return}
         guard let f=(NSScreen.screens.first{$0.frame.contains(point)} ?? NSScreen.main)?.visibleFrame else{return}
         dismiss()
@@ -131,7 +149,8 @@ final class Notice {
                 perform()
             }
         }
-        let card=NoticeCard(title:title,detail:detail,symbol:symbol,artwork:artwork,action:click,
+        notice.primaryAction=click
+        let card=NoticeCard(title:title,detail:detail,symbol:symbol,artwork:artwork,action:notice.primaryAction,clock:notice.clock,extras:extras,
                             dismiss:{[weak notice] in if active === notice {dismiss()}},
                             hover:{[weak notice] in notice?.hovered=$0})
         let w=min(f.width-32,action==nil ? min(462,ceil((title as NSString).size(withAttributes:[.font:NSFont.systemFont(ofSize:14,weight:.semibold)]).width)+78):342)
@@ -139,19 +158,25 @@ final class Notice {
         let h=ceil(host.fittingSize.height)
         notice.panel.contentView=host
         notice.panel.ignoresMouseEvents=action==nil
-        let x=action==nil ? f.midX-w/2:f.maxX-w-18
-        let y=action==nil ? f.minY+48:f.maxY-h-18
+        let corner=prefs.integer(forKey:"noticeCorner")
+        let x=action==nil ? f.midX-w/2:corner%2==1 ? f.minX+18:f.maxX-w-18
+        let y=action==nil ? f.minY+48:corner>1 ? f.minY+18:f.maxY-h-18
         notice.panel.setFrame(CGRect(x:x,y:y,width:w,height:h),display:true)
         notice.fade(out:false)
         let count=CGEventSource.counterForEventType(.combinedSessionState,eventType:.keyDown)
         var remaining:Double = kind == .meeting ? 45 : (action==nil ? 2:5)
+        let duration=remaining
+        var lastTick=ProcessInfo.processInfo.systemUptime
         let timer=Timer(timeInterval:0.12,repeats:true){ [weak notice] timer in
             guard let notice,active === notice else{timer.invalidate();return}
             if kind == .copy && (prefs.bool(forKey:"muteCopy") ||
                 CGEventSource.counterForEventType(.combinedSessionState,eventType:.keyDown) != count) {
                 dismiss();return
             }
-            if !notice.hovered || action==nil {remaining-=timer.timeInterval}
+            let now=ProcessInfo.processInfo.systemUptime
+            if !notice.hovered || action==nil {remaining-=now-lastTick}
+            lastTick=now
+            notice.clock.progress=max(0,remaining/duration)
             if remaining<=0 {dismiss()}
         }
         RunLoop.main.add(timer,forMode:.common)

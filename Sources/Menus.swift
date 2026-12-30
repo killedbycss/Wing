@@ -54,6 +54,7 @@ extension Wing {
         let tray=NSMenu()
         let build=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—"
         tray.addItem(withTitle:"Wing 0.1 · Сборка "+build,action:nil,keyEquivalent:"")
+        tray.delegate=self
         commands(tray)
         tray.addItem(.separator())
         item(tray,"Настройки…",#selector(show),"",self)
@@ -65,6 +66,7 @@ extension Wing {
         DispatchQueue.main.async {self.performCommand(c)}
     }
     func performCommand(_ c:Command){
+        guard !WingPrivacy.blocked(4) else{return}
         switch c {
         case .layout:InputLanguage.select(InputLanguage.next);return
         case .sampler:Quick.color(memory);return
@@ -80,7 +82,7 @@ extension Wing {
             if c == .translateAll {LanguageTool.run(text,memory,focus:field);return}
             let value=c == .correctAll ? Quick.fullLayout(text):memory.current()?.text
             guard let value,value != text else{Quick.feedback("Нет текста для замены");return}
-            Flyout.show(FieldPreview(field:field,value:value,correctionMemory:c == .correctAll ? memory:nil),height:255,at:field.anchor)
+            Flyout.show(FieldPreview(field:field,value:value,correctionMemory:c == .correctAll ? memory:nil),height:390,at:field.anchor)
             return
         }
         let focus=Focus.read(beforeCaret:true)
@@ -90,7 +92,7 @@ extension Wing {
             guard let link=focus.clip?.webLink ?? memory.current()?.webLink else{Quick.feedback("Нужна ссылка");return}
             switch c {
             case .open,.browser:LinkOpener.system.open(link,browserOnly:c == .browser)
-            case .clean:if let value=link.clean {memory.copy(value)} else {Quick.feedback("Нет меток для удаления")}
+            case .clean:if link.clean != nil {CleanPreview.show(link,memory)} else {Quick.feedback("Нет меток для удаления")}
             case .qr:QRCard.show(link.text)
             default:break
             }
@@ -100,7 +102,7 @@ extension Wing {
         guard let clip=focus.clip ?? (focus.editing ? nil:memory.current()) else{Quick.feedback("Сначала выдели текст");return}
         switch c {
         case .translate:LanguageTool.run(clip.text,memory,focus:focus)
-        case .correct:focus.correct(clip.text,memory)
+        case .correct:focus.review(clip.text,memory:memory)
         case .pin:memory.togglePin(clip.text)
         default:break
         }

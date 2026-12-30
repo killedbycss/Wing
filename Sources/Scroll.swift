@@ -73,7 +73,7 @@ extension Memory {
         if pins.contains(s){pins.removeAll{$0==s}}
         else if pins.count<30 && valid(s){pins.insert(s,at:0)}
         else {Quick.feedback("Лимит закреплений");return}
-        do {try storePins(pins)} catch {Quick.feedback("Не удалось сохранить");return}
+        do {try storePins(pins);let record=BoardRecord.string(s);if !pins.contains(s) && labels[record.key] != nil {label(record,as:PinDetails())}} catch {Quick.feedback("Не удалось сохранить");return}
         Quick.feedback(pins.contains(s) ? "Закреплено":"Откреплено")
     }
     func backup(_ importing:Bool){

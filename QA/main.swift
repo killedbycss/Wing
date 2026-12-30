@@ -1,4 +1,11 @@
 import SwiftUI
+setbuf(stdout,nil)
+func waitForUI(_ ready:()->Bool) {
+    let limit=Date().addingTimeInterval(2)
+    while !ready() && Date()<limit {
+        RunLoop.main.run(until:Date().addingTimeInterval(0.02))
+    }
+}
 let app = NSApplication.shared
 app.appearance=NSAppearance(named:.aqua)
 checkLinks()
@@ -63,6 +70,13 @@ capture(ActionPage().padding(36),"Actions15")
 capture(GesturePage(lesson:m.lesson,haptic:.constant(true),demo:{}),"Gesture15")
 capture(Dashboard(memory:m,tab:2).settings,"Appearance15")
 boardChecks(m)
+checkRelease(m)
+capture(Welcome(lesson:m.lesson,done:{},page:3),"AccessIntro17")
+capture(Dashboard(memory:m,tab:3).settings,"Access17")
+capture(DisplayOptions(),"Display17")
+capture(PrivacyView(),"Privacy17")
+capture(GlossaryView(),"Words17")
+capture(Changes(before:"Hello, ghbdtn!",after:"Hello, привет!").frame(width:340,height:265).padding(18).modifier(Shell()),"Compare17")
 m.refreshBoard()
 capture(Dashboard(memory:m,tab:1).settings,"History16")
 m.refreshBoard()
@@ -74,6 +88,9 @@ precondition(m.rows.count==5 && mixed.bounds.height==mixedHeight)
 render("Mixed16",mixed)
 let fixture=scheduleChecks()
 m.reminders=[fixture]
+var week=fixture
+week.repeatMode = .custom;week.days=[2,4];week.zone="Europe/Moscow"
+capture(SchedulePage(memory:m,draft:week,expanded:true).padding(30),"Repeat17")
 capture(Dashboard(memory:m,tab:5).settings,"Schedule16")
 capture(SchedulePage(memory:m,draft:fixture).padding(34),"Edit16")
 capture(VStack(spacing:26){
@@ -200,6 +217,19 @@ precondition(!all.directCorrection("one\ntwo\nother"))
 let fresh=probe.focus(whole:true)!
 fresh.replaceTranslation("один\nдва")
 precondition(editor.string=="один\nдва")
+waitForUI{Notice.active?.kind == .hint}
+precondition(Notice.active?.kind == .hint)
+Notice.active?.primaryAction?()
+precondition(editor.string=="one\ntwo\nchanged")
+let restored=probe.focus(whole:true)!
+restored.replaceTranslation("изменено")
+waitForUI{Notice.active?.kind == .hint}
+precondition(Notice.active?.kind == .hint)
+editor.string="новый текст"
+Notice.active?.primaryAction?()
+precondition(editor.string=="новый текст")
+Notice.dismiss()
+print("Undo and rejection after editing OK")
 probe.window.makeFirstResponder(probe.secret)
 precondition(probe.focus()?.secure==true && probe.focus()?.clip==nil)
 probe.window.orderOut(nil)
@@ -223,7 +253,10 @@ gesturePanel.moveSelection={moves += abs($0)}
 let wheelEvent=CGEvent(scrollWheelEvent2Source:nil,units:.line,wheelCount:1,wheel1:1,wheel2:0,wheel3:0)!
 surface.sendEvent(NSEvent(cgEvent:wheelEvent)!)
 precondition(moves==1)
-print("Off-panel selection OK")
+gesturePanel.inspecting=true
+precondition(!gesturePanel.scroll(NSEvent(cgEvent:wheelEvent)!) && moves==1)
+gesturePanel.inspecting=false
+print("Off-panel selection and preview scrolling OK")
 var confirms=0
 gesturePanel.confirm={confirms+=1}
 func swipeRight(_ panel:Flyout){
@@ -237,7 +270,13 @@ precondition(confirms==1)
 gesturePanel.moveSelection=nil
 swipeRight(gesturePanel)
 precondition(confirms==2)
-print("Shelf and translation swipe OK")
+prefs.set(true,forKey:"confirmLeft")
+let mirroredPanel=Flyout(contentRect:w.bounds,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+mirroredPanel.confirm={confirms+=1}
+swipeRight(mirroredPanel)
+precondition(confirms==2)
+prefs.removeObject(forKey:"confirmLeft")
+print("Shelf, translation and reversed swipe OK")
 let freshPanel=Flyout(contentRect:w.bounds,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
 freshPanel.confirm={confirms+=1}
 let tail=CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:2,wheel1:0,wheel2:-100,wheel3:0)!
@@ -258,7 +297,8 @@ precondition(action.panel.frame.height>=52 && action.panel.frame.width>=320)
 Notice.dismiss(.hint)
 precondition(Notice.active===action)
 Notice.dismiss(.copy)
-RunLoop.main.run(until:Date().addingTimeInterval(0.42))
+precondition(Notice.active==nil && action.panel.ignoresMouseEvents)
+waitForUI{!action.panel.isVisible && !regular.panel.isVisible}
 precondition(Notice.active==nil && !action.panel.isVisible && !regular.panel.isVisible)
 print("Native notification sizing, replacement and dismissal OK")
 m.refreshBoard()
@@ -269,3 +309,6 @@ precondition(!m.select(oldLive))
 precondition(fixtureBoard.string(forType:.string)=="New copy")
 Notice.dismiss()
 print("Stale clipboard selection rejected")
+checkScan()
+
+checkInteractions()

@@ -50,11 +50,24 @@ final class GestureSurface:NSPanel {
 
 final class Flyout:NSPanel {
     private var surface:GestureSurface?
+    var inspecting=false
+    func startDrag() {
+        // Let the destination window receive the drop outside the flyout.
+        surface?.orderOut(nil)
+        DispatchQueue.main.async { [weak self] in self?.finishDrag() }
+    }
+    private func finishDrag() {
+        guard !closing else{return}
+        if NSEvent.pressedMouseButtons==0 {dismiss();return}
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.1){[weak self] in self?.finishDrag()}
+    }
+    var keyHandler:((NSEvent)->Bool)?
     var confirm:(()->Void)?
     private var vertical=false
     private var waitingForStart=true
     func scroll(_ event:NSEvent)->Bool {
         guard !closing else{return true}
+        if inspecting {return false}
         // A swipe opening this panel must not also confirm its first item.
         if waitingForStart && event.hasPreciseScrollingDeltas {
             guard event.phase.isEmpty || event.phase.contains(.began) else{return true}
@@ -82,15 +95,16 @@ final class Flyout:NSPanel {
     override func cancelOperation(_ sender:Any?){dismiss()}
     override func sendEvent(_ event:NSEvent) {
         if event.type == .scrollWheel && scroll(event) {return}
+        if event.type == .keyDown && keyHandler?(event)==true {return}
         if event.type == .keyDown && event.keyCode==53 {dismiss();return}
-        if event.type == .keyDown,let moveSelection,[125,126].contains(event.keyCode),event.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty {
+        if !inspecting,event.type == .keyDown,let moveSelection,[125,126].contains(event.keyCode),event.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty {
             moveSelection(event.keyCode==125 ? 1:-1);return
         }
         super.sendEvent(event)
     }
     func dismiss(){
         guard !closing else{return}
-        closing=true;moveSelection=nil;confirm=nil
+        closing=true;moveSelection=nil;confirm=nil;keyHandler=nil
         surface?.orderOut(nil);surface=nil
         if Self.active===self {Self.active=nil}
         orderOut(nil)
@@ -123,16 +137,17 @@ final class Flyout:NSPanel {
     static func history(_ memory:Memory,_ focus:Focus){
         guard !focus.secure else{return}
         memory.refreshBoard()
-        show(Shelf(memory:memory,focus:focus),height:Shelf.height(memory.rows.count),at:focus.anchor)
+        show(Shelf(memory:memory,focus:focus),height:max(392,Shelf.height(memory.rows.count)),at:focus.anchor)
     }
 }
 
 struct Shell:ViewModifier {
+    @Environment(\.colorSchemeContrast) var contrast
     @Environment(\.accessibilityReduceMotion) var still
     func body(content:Content)->some View {
         content.background(Color(white:0.075))
             .clipShape(RoundedRectangle(cornerRadius:21,style:.continuous))
-            .overlay(RoundedRectangle(cornerRadius:21,style:.continuous).strokeBorder(.white.opacity(0.2)))
+            .overlay(RoundedRectangle(cornerRadius:21,style:.continuous).strokeBorder(.white.opacity(contrast == .increased ? 1:0.2)))
             .environment(\.colorScheme,.dark)
     }
 }
@@ -157,27 +172,75 @@ struct Shelf:View {
     @State private var pointer:CGPoint?
     @Namespace private var marker
     @Environment(\.accessibilityReduceMotion) var still
+    @State var preview:BoardRecord?
+    @State var editing:BoardRecord?
+    @State var selected=[BoardRecord]()
+    @State var batch=false
+    @Environment(\.colorSchemeContrast) var contrast
+    @AppStorage("confirmLeft") var left=false
+    @State var listAnchor=""
+    @State var gallery=false
+    @State var filters=false
+    @State var filter=""
+    @State var collapsed=Set<String>()
     @State var index=0
+    @State var lastID=""
     @State var query=""
     @FocusState var searching:Bool
-    static func height(_ count:Int)->CGFloat {CGFloat(118+max(2,min(count,6))*50)}
+    static func height(_ count:Int)->CGFloat {CGFloat(154+max(2,min(count,6))*50)}
     static func entries(_ current:String?,_ pins:[String],_ items:[String])->[String]{
         var seen=Set<String>()
         return ([current].compactMap{$0}+pins+items).filter{valid($0) && seen.insert($0).inserted}
     }
-    var matches:[BoardRecord] {
-        (entries?.map{BoardRecord.string($0)} ?? memory.rows).filter{$0.matches(query)}
+    var base:[BoardRecord] {
+        (entries?.map{BoardRecord.string($0)} ?? memory.rows).filter{memory.search($0,query)}
     }
-    func choose(_ value:BoardRecord){
+    var matches:[BoardRecord] {
+        var list=base.filter{filter.isEmpty || $0.category==filter}
+        if gallery {list=list.filter{$0.picture}}
+        if query.isEmpty {list=list.filter{!collapsed.contains(memory.group($0))}}
+        return list
+    }
+    var overlay:Bool {preview != nil || editing != nil || batch}
+    func choose(_ value:BoardRecord,plain:Bool=false){
+        guard !overlay else{return}
         Flyout.active?.dismiss()
-        _=memory.select(value,focus:focus)
+        memory.select(plain ? value.plain.map{BoardRecord.string($0)} ?? value:value,focus:focus)
+    }
+    func toggle(_ r:BoardRecord) {
+        if selected.contains(where:{$0.id==r.id}){selected.removeAll{$0.id==r.id}}
+        else if r.reusable {selected.append(r)}
+    }
+    func keys(_ e:NSEvent)->Bool {
+        if overlay {
+            if e.keyCode==49 && e.isARepeat && preview != nil {return true}
+            if e.keyCode==53 || (e.keyCode==49 && preview != nil) {preview=nil;editing=nil;batch=false;return true}
+            return false
+        }
+        guard matches.indices.contains(index) else{return false}
+        let r=matches[index]
+        if e.keyCode==49 && (query.isEmpty || e.modifierFlags.contains(.option)) {
+            if !e.isARepeat {preview=r};return true
+        }
+        if e.keyCode==36 && e.modifierFlags.contains(.shift){choose(r,plain:true);return true}
+        if e.keyCode==36 && e.modifierFlags.contains(.command){toggle(r);return true}
+        return false
+    }
+    @ViewBuilder func options(_ value:BoardRecord)->some View {
+        Button("Быстрый просмотр"){preview=value}
+        if value.reusable {Button(selected.contains{$0.id==value.id} ? "Убрать из выбора":"Выбрать для очереди"){toggle(value)}}
+        if memory.pinned(value){Button("Имя и коллекция…"){editing=value}}
+        if value.files.contains(where:{!FileManager.default.fileExists(atPath:$0.path)}) {
+            Button("Найти оригинал…"){memory.repair(value)}
+        }
     }
     func row(_ i:Int,_ value:BoardRecord)->some View {
         Button{choose(value)}label:{
             HStack(spacing:10) {
-                BoardIcon(record:value).id(value.id)
+                BoardIcon(record:value).id(value.id).onDrag{value.provider()}
+                if let n=selected.firstIndex(where:{$0.id==value.id}) {Text(String(n+1)).font(.caption.bold())}
                 VStack(alignment:.leading,spacing:2){
-                    Text(verbatim:value.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                    Text(verbatim:memory.name(value)).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                     Text(verbatim:memory.subtitle(value)).font(.caption).opacity(0.7).lineLimit(1)
                 }
                 Spacer(minLength:0)
@@ -187,6 +250,9 @@ struct Shelf:View {
             .foregroundColor(index==i ? .black:.white)
             .background {
                 if index==i {RoundedRectangle(cornerRadius:14).fill(.white).matchedGeometryEffect(id:"selection",in:marker)}
+            }
+            .overlay {
+                if contrast == .increased && index==i {RoundedRectangle(cornerRadius:12).inset(by:3).stroke(.black,lineWidth:2)}
             }
             .contentShape(Rectangle())
         }.buttonStyle(.plain).id(i)
@@ -199,6 +265,7 @@ struct Shelf:View {
         }
         .help(value.files.isEmpty ? value.title:value.files.map(\.lastPathComponent).joined(separator:"\n"))
         .contextMenu {
+            options(value)
             if let text=value.plain,let link=Clip(text:text).webLink,let url=link.url {
                 if let open=Wheel.application(link,url) {
                     Button {Flyout.active?.dismiss();open.run()} label:{
@@ -214,7 +281,11 @@ struct Shelf:View {
                         else {Image(systemName:"globe")}
                     }
                 }
-                if let clean=link.clean {Button("Скопировать без меток"){Flyout.active?.dismiss();memory.copy(clean)}}
+                if link.clean != nil {Button("Проверить метки…"){Flyout.active?.dismiss();CleanPreview.show(link,memory)}}
+                Button(LinkOpener.preferBrowser(link) ? "Предпочитать приложение":"Предпочитать браузер"){LinkOpener.setBrowser(!LinkOpener.preferBrowser(link),for:link)}
+                if let item=Reminder.invitation(text) {
+                    Button("В расписание…"){Flyout.active?.dismiss();memory.incoming=item;(NSApp.delegate as? Wing)?.show()}
+                }
                 if link.text.utf8.count<1900 {Button("QR-код…"){Flyout.active?.dismiss();QRCard.show(link.text)}}
             } else if let text=value.plain,let action=DataAction.detect(text) {
                 Button(action.title){Flyout.active?.dismiss();action.open()}
@@ -229,9 +300,43 @@ struct Shelf:View {
             }
         }
     }
-    var body:some View {
+    var list:some View {
         VStack(spacing:8){
-            FlyoutHeader(icon:"doc.on.clipboard",title:"Буфер")
+            HStack{
+                FlyoutHeader(icon:"doc.on.clipboard",title:"Буфер")
+                if !selected.isEmpty {Button("Выбрано · "+String(selected.count)){batch=true}}
+                if base.contains(where:{$0.picture}) || gallery {
+                    Button{
+                        if !gallery {
+                            listAnchor=matches.indices.contains(index) ? matches[index].id:""
+                            lastID=listAnchor
+                        } else if matches.indices.contains(index) && base.contains(where:{$0.id==listAnchor && $0.picture}) {
+                            lastID=matches[index].id
+                        } else if !listAnchor.isEmpty {lastID=listAnchor}
+                        gallery.toggle()
+                    }label:{Image(systemName:gallery ? "list.bullet":"square.grid.2x2")}.help("Галерея")
+                }
+                Menu{
+                    Button(filters ? "Скрыть фильтры":"Типы копий"){filters.toggle();filter=""}
+                    if !memory.queue.isEmpty {Button("Очистить очередь"){memory.enqueue([])}}
+                    ForEach(Array(Set(memory.rows.map{memory.group($0)})).filter{!$0.isEmpty}.sorted(),id:\.self){name in
+                        Button((collapsed.contains(name) ? "Развернуть · ":"Свернуть · ")+name){
+                            if !collapsed.insert(name).inserted {collapsed.remove(name)}
+                        }
+                    }
+                } label:{Image(systemName:"ellipsis")}.menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Фильтры и коллекции")
+            }
+            if filters {
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack{
+                        Button("Все"){filter=""}
+                        ForEach(Array(Set(base.map(\.category))).sorted(),id:\.self){kind in
+                            Button(kind+" · "+String(base.filter{$0.category==kind}.count)){filter=kind}
+                                .opacity(filter.isEmpty || filter==kind ? 1:0.55)
+                        }
+                    }.controlSize(.small)
+                }.frame(height:24)
+            }
             HStack {
                 Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
                 TextField("Найти фрагмент",text:$query).textFieldStyle(.plain).focused($searching)
@@ -240,35 +345,70 @@ struct Shelf:View {
                 Text(String(matches.count)).monospacedDigit().foregroundStyle(.secondary)
             }.padding(.horizontal,10).frame(height:30).background(.white.opacity(0.08),in:Capsule())
             if matches.isEmpty {
-                Text(query.isEmpty ? "Скопируй текст, файл или изображение":"Нет совпадений").foregroundStyle(.secondary).frame(maxHeight:.infinity)
+                VStack(spacing:12){
+                    Text(base.isEmpty && query.isEmpty ? "Скопируй текст, файл или изображение":"Нет совпадений").foregroundStyle(.secondary)
+                    if memory.rows.isEmpty && query.isEmpty {Button("Попробовать на примере"){preview=BoardRecord.string("Пример Wing · 14:30")}}
+                    else {Button("Показать всё"){query="";gallery=false;filter="";collapsed=[]}}
+                }.frame(maxHeight:.infinity)
             } else {
                 ScrollViewReader {proxy in
                     ScrollView {
+                        if gallery {
+                            LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:3)){
+                                ForEach(Array(matches.enumerated()),id:\.offset){i,r in
+                                    Button{index=i;preview=r}label:{
+                                        BoardIcon(record:r).scaleEffect(2.5).frame(width:94,height:88)
+                                            .background(.white.opacity(index==i ? 0.3:0.08),in:RoundedRectangle(cornerRadius:12))
+                                    }.buttonStyle(.plain).id(i).onDrag{r.provider()}.contextMenu{options(r)}
+                                }
+                            }
+                        } else {
                         LazyVStack(spacing:2) {
                             ForEach(Array(matches.enumerated()),id:\.offset){i,value in
                                 row(i,value)
                             }
                         }.animation(still ? nil:.easeOut(duration:0.085),value:index)
+                        }
                     }.onChange(of:index){i in withAnimation(still ? nil:.easeOut(duration:0.105)){proxy.scrollTo(i)}}.onChange(of:query){_ in proxy.scrollTo(0,anchor:.top)}
+                    .onChange(of:gallery){_ in
+                        let target=matches.firstIndex(where:{$0.id==lastID}) ?? 0
+                        index=target
+                        DispatchQueue.main.async {proxy.scrollTo(target,anchor:.center)}
+                    }
                 }
             }
             HStack {
-                Text("↑ ↓   Выбор").foregroundStyle(.secondary)
+                Text("Пробел · Просмотр").foregroundStyle(.secondary)
                 Spacer()
-                Label(focus.canWrite && matches.indices.contains(index) && matches[index].plain != nil ? (focus.target.length>0 ? "Заменить выделение":"Вставить"):"В буфер macOS",systemImage:"arrow.right").accessibilityHint("Свайп вправо или Return")
+                Label(focus.canWrite && matches.indices.contains(index) && matches[index].plain != nil ? (focus.target.length>0 ? "Заменить выделение":"Вставить"):"В буфер macOS",systemImage:left ? "arrow.left":"arrow.right").accessibilityHint(left ? "Свайп влево или Return":"Свайп вправо или Return")
             }.font(.caption).padding(.horizontal,5)
         }.padding(14)
-        .onChange(of:matches.map(\.id)){_ in index=0;pointer=NSEvent.mouseLocation}
+    }
+    var body:some View {
+        ZStack {
+            list.opacity(overlay ? 0:1).allowsHitTesting(!overlay).accessibilityHidden(overlay)
+            if let preview {Inspector(record:preview,memory:memory){self.preview=nil}}
+            if let editing {PinEditor(record:editing,memory:memory){self.editing=nil}}
+            if batch {BatchView(values:$selected,memory:memory){batch=false}}
+        }
+        .onChange(of:overlay){Flyout.active?.inspecting=$0;searching = !$0}
+        .onChange(of:index){i in if matches.indices.contains(i){Spoken.say(memory.name(matches[i])+", "+String(i+1)+" из "+String(matches.count))}}
+        .onChange(of:matches.map(\.id)){ids in
+            index=ids.firstIndex(of:lastID) ?? 0;pointer=NSEvent.mouseLocation
+        }
+        .onChange(of:index){i in if matches.indices.contains(i){lastID=matches[i].id}}
         .onChange(of:memory.live?.id){_ in index=0;pointer=NSEvent.mouseLocation}
         .onDisappear{if entries==nil {memory.watchBoard(false)}}
         .onAppear {
             if entries==nil {memory.watchBoard(true)}
             pointer=NSEvent.mouseLocation
             searching=true
+            Flyout.active?.keyHandler=keys
             Flyout.active?.confirm={
                 if matches.indices.contains(index){choose(matches[index])}
             }
             Flyout.active?.moveSelection={step in
+                guard !overlay else{return}
                 pointer=NSEvent.mouseLocation
                 let next=max(0,min(matches.count-1,index+step))
                 guard next != index else{return}

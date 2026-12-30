@@ -48,6 +48,8 @@ struct GesturePage:View {
     @AppStorage("externalPad") var external=false
     @AppStorage("sensitivity") var sensitivity=24.0
     @Binding var haptic:Bool
+    @AppStorage("confirmLeft") var left=false
+    @State private var calibrate=false
     var demo:()->Void
     var body:some View {
         HStack(spacing:0){
@@ -73,12 +75,21 @@ struct GesturePage:View {
                 Slider(value:$sensitivity,in:10...60,step:2)
                 Toggle("Обратная прокрутка",isOn:$reverse)
                 Toggle("Тактильный отклик",isOn:$haptic)
-                Button("Тренировка",action:demo)
+                HStack{
+                    Button("Тренировка"){lesson.exercise=0;demo()}
+                    Menu {
+                        ForEach(0..<3){i in Button(["Перевод","Файлы","Встречи"][i]){lesson.exercise=i;demo()}}
+                        Divider()
+                        Button("Калибровка…"){calibrate=true}
+                    } label:{Image(systemName:"ellipsis")}.fixedSize().accessibilityLabel("Упражнения и калибровка")
+                }.sheet(isPresented:$calibrate){CalibrateView()}
             }.padding(26).frame(width:280)
             VStack(spacing:17){
                 Picker("",selection:$external){Text("MacBook").tag(false);Text("Magic Trackpad").tag(true)}.labelsHidden().pickerStyle(.segmented).frame(width:240)
-                DeviceView(model:lesson,stage:1,hero:false).frame(width:304,height:284)
-                Text("↑ ↓   Выбор       →   Выполнить       ←   Отмена").foregroundStyle(.secondary)
+                DeviceView(model:lesson,stage:lesson.direction==0 ? (left ? 2:3):1,hero:false).frame(width:304,height:284)
+                Picker("Подтвердить",selection:$left){
+                    Text("← Влево").tag(true);Text("Вправо →").tag(false)
+                }.pickerStyle(.segmented).frame(width:302).help("Противоположный свайп отменяет действие")
             }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color.primary.opacity(0.035))
         }
     }

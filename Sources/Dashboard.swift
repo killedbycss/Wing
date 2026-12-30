@@ -20,7 +20,10 @@ struct Dashboard:View {
     @AppStorage("muteCopy") var muteCopy=false
     @AppStorage("hideSuccess") var hideSuccess=false
     @State var training=false
-    @State var tab=0
+    @State var tab=AXIsProcessTrusted() ? 0:3
+    @State var privacy=false
+    @State var appearanceMore=false
+    @State var dictionary=false
     @State var query=""
     @State var clearing=false
     @State var trusted=AXIsProcessTrusted()
@@ -33,8 +36,9 @@ struct Dashboard:View {
             if training {LessonView(lesson:memory.lesson,done:{training=false})} else if ready { settings } else { intro }
         }.frame(width:750,height:518)
             .onReceive(NotificationCenter.default.publisher(for:Notification.Name("WingAccess"))){_ in ready=true;training=false;tab=3;trusted=AXIsProcessTrusted()}
+            .onChange(of:memory.incoming){v in if v != nil {ready=true;training=false;tab=5}}
             .onChange(of:tab){memory.lesson.resetKey();prefs.set($0,forKey:"activeTab")}
-            .onAppear{prefs.set(0,forKey:"activeTab")}
+            .onAppear{prefs.set(tab,forKey:"activeTab")}
             .background(Color(nsColor:.windowBackgroundColor))
             .tint(.primary)
             .onChange(of:windowStyle){_ in apply()}
@@ -78,9 +82,9 @@ struct Dashboard:View {
     var settings:some View {
         VStack(spacing:0) {
             HStack(spacing:8) {
-                ForEach([0,4,1,5,2,3],id:\.self){i in
+                ForEach([3,0,4,1,5,2],id:\.self){i in
                     Button {tab=i} label:{
-                        VStack(spacing:4){Image(systemName:icons[i]).font(.system(size:19)).frame(height:23);Text(tabs[i]).font(.system(size:12,weight:.medium))}
+                        VStack(spacing:4){Image(systemName:i==3 && !trusted ? "exclamationmark.circle.fill":icons[i]).foregroundStyle(i==3 && !trusted ? Color.orange:Color.primary).font(.system(size:19)).frame(height:23);Text(tabs[i]).font(.system(size:12,weight:.medium))}
                             .frame(width:102,height:54).foregroundStyle(i==tab ? tint:Color.secondary)
                             .background(i==tab ? tint.opacity(0.11):.clear,in:RoundedRectangle(cornerRadius:11))
                     }.buttonStyle(.plain)
@@ -104,9 +108,10 @@ struct Dashboard:View {
                         picker
                         Text("«Авто» подбирает значок под стиль macOS.").foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                         Divider()
+                        Button("Размер, сторона и подсказки…"){appearanceMore=true}.sheet(isPresented:$appearanceMore){DisplayOptions()}
                         Toggle("Снег в панели настроек",isOn:$snow).toggleStyle(.switch).controlSize(.small)
                     }.frame(width:390).multilineTextAlignment(.center)
-                case 4:ActionPage()
+                case 4:VStack(spacing:5){ActionPage();Button("Словарь и защищённые термины…"){dictionary=true}.sheet(isPresented:$dictionary){GlossaryView()}}
                 case 5:SchedulePage(memory:memory)
                 default:access
                 }
@@ -117,7 +122,7 @@ struct Dashboard:View {
         Group {
             VStack(spacing:9){
                 TextField("Поиск в буфере",text:$query).textFieldStyle(.roundedBorder).controlSize(.large)
-                let filtered=memory.rows.filter{$0.matches(query)}
+                let filtered=memory.rows.filter{memory.search($0,query)}
                 if filtered.isEmpty {
                     VStack(spacing:12){
                         Image(systemName:"doc.on.clipboard").font(.system(size:31))
@@ -165,9 +170,9 @@ struct Dashboard:View {
     }
     func boardRow(_ r:BoardRecord)->some View {
         HStack(spacing:9){
-            BoardIcon(record:r)
+            BoardIcon(record:r).onDrag{r.provider()}
             VStack(alignment:.leading,spacing:4){
-                Text(verbatim:r.title).lineLimit(1).truncationMode(.middle)
+                Text(verbatim:memory.name(r)).lineLimit(1).truncationMode(.middle)
                 Text(verbatim:memory.subtitle(r)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }.frame(maxWidth:.infinity,alignment:.leading)
             Button{memory.pin(r)}label:{Image(systemName:memory.pinned(r) ? "pin.fill":"pin")}.disabled(!r.reusable).help("Закрепить или открепить")
@@ -178,16 +183,16 @@ struct Dashboard:View {
     var access:some View {
         HStack(alignment:.top,spacing:27){
             VStack(alignment:.leading,spacing:15){
-                title("Работа с текстом")
+                title("Универсальный доступ")
                 Text("Версия 0.1 · Сборка "+(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—")).font(.caption).foregroundStyle(.secondary)
                 Label(trusted ? "Доступ включён":"Доступ выключен",systemImage:trusted ? "checkmark.circle.fill":"lock")
                     .font(.headline)
-                note(trusted ? "Все строки доступны через меню «Перевести всё поле…»." : "Для чтения поля и быстрой вставки добавь эту копию Wing в «Универсальный доступ».")
+                note(trusted ? "В поддерживаемых редакторах выбери в меню «Перевести всё поле…»." : "Для чтения поля и быстрой вставки добавь эту копию Wing в «Универсальный доступ».")
                 if !trusted {
                     HStack{
-                        Button("Разрешить…"){
-                            trusted=AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt":true] as CFDictionary)
-                            if !trusted {NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)}
+                        Button("Включить доступ…"){
+                            WingPrivacy.request()
+                            trusted=AXIsProcessTrusted()
                         }
                         Button("Показать Wing"){NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])}
                     }
@@ -203,7 +208,7 @@ struct Dashboard:View {
             }.frame(width:315,alignment:.leading)
             Divider()
             VStack(alignment:.leading,spacing:14){
-                title("Память и перевод")
+                HStack{title("Память");Spacer();Button("Приватность…"){privacy=true}.sheet(isPresented:$privacy){PrivacyView()}}
                 Toggle("Перевод при смене раскладки",isOn:$offer).disabled(!trusted && !offer)
                 note("Предлагать перевод выделения или строки перед курсором.")
                 Toggle("Хранить после выхода",isOn:$persist).disabled(memory.locked).onChange(of:persist){_ in memory.save()}

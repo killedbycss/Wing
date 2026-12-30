@@ -65,7 +65,10 @@ extension Focus {
 
     var automaticCorrection:String? {
         guard canWrite,let text=clip?.text,clip?.url==nil else{return nil}
-        return Quick.typedPhrase(inferred ? typedPrefix ?? text:text)
+        let source=inferred ? typedPrefix ?? text:text
+        guard let mapped=Quick.typedPhrase(source) else{return nil}
+        let value=Glossary.current.protect(source,mapped)
+        return value==source ? nil:value
     }
 
     @discardableResult

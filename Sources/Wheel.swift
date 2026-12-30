@@ -71,13 +71,15 @@ final class Wheel:NSView {
         if let link=focus.clip == nil ? copied?.webLink:focus.clip?.webLink,let url=link.url {
             let pin=Choice(memory.pins.contains(link.text) ? "Открепить":"Закрепить","pin"){memory.togglePin(link.text)}
             let browser=Choice("В браузере","globe",artwork:LinkOpener.artwork(for:.browser(url))){Self.browser(url)}
-            let clean=link.clean.map{value in Choice("Убрать метки","link"){memory.copy(value)}}
+            let clean=link.clean.map{_ in Choice("Убрать метки","link"){CleanPreview.show(link,memory)}}
             let qr=Choice("QR-код","qrcode"){QRCard.show(link.text)}
             let secondary:Choice
             if let source=focus.clip,source.url==nil {
                 secondary=Choice("Перевести текст","character.bubble"){LanguageTool.run(source.text,memory,focus:focus)}
             } else {secondary=pin}
-            present(1,["app":Self.application(link,url),"safari":browser,"pin":secondary,"link":clean,"qrcode":link.text.utf8.count<1900 ? qr:nil])
+            let open=Self.application(link,url)
+            let prefer=LinkOpener.preferBrowser(link) && open != nil
+            present(1,["app":prefer ? browser:open,"safari":prefer ? open:browser,"pin":secondary,"link":clean,"qrcode":link.text.utf8.count<1900 ? qr:nil])
             return
         }
         if focus.unknown {
@@ -104,7 +106,7 @@ final class Wheel:NSView {
                 let replacement=focus.correction(s)
                 let original=focus.typedPrefix ?? s
                 let verb=focus.canWrite ? "Исправить":"Копировать"
-                let layout:Choice?=replacement==original ? nil:Choice(verb+" → "+Clip(text:String(replacement.suffix(42))).title,"keyboard"){focus.correct(s,memory,prepared:replacement)}
+                let layout:Choice?=replacement==original ? nil:Choice(verb+" → "+Clip(text:String(replacement.suffix(42))).title,"keyboard"){focus.review(s,memory:memory)}
                 let translate=Choice(focus.clip==nil ? "Перевести из буфера":"Перевести","character.bubble"){LanguageTool.run(s,memory,focus:focus)}
                 if let action=DataAction.detect(s) {
                     push(translate)
@@ -127,6 +129,10 @@ final class Wheel:NSView {
         return Choice(title,clip.meeting != nil ? "video.fill":ClipboardKind.icon(clip.text),artwork:LinkOpener.artwork(for:preferred)){opener.open(clip)}
     }
     static func browser(_ url:URL){ LinkOpener.system.open(Clip(text:url.absoluteString),browserOnly:true) }
+    func announce(){
+        guard rows.indices.contains(root) else{return}
+        Spoken.say(rows[root].title+", "+String(root+1)+" из "+String(rows.count))
+    }
     func refresh() {
         activity.invalidate()
         activity = Timer.scheduledTimer(withTimeInterval:20,repeats:false){[weak self] _ in self?.window?.orderOut(nil)}
@@ -137,13 +143,14 @@ final class Wheel:NSView {
         if case .turn(let n)=e {
             let next=max(0,min(rows.count-1,root+n))
             guard next != root else{return}
-            root=next;refresh()
+            root=next;refresh();announce()
         }
         if prefs.bool(forKey:"haptic"){NSHapticFeedbackManager.defaultPerformer.perform(.alignment,performanceTime:.now)}
         animation?.invalidate()
         if e == .accept || e == .cancel {
             finishing=true;activity.invalidate()
             guard window?.isVisible==true else{return}
+            Spoken.say(e == .accept ? "Выбрано, "+rows[root].title:"Отмена")
             finish(e == .accept)
             if e == .accept {rows[root].run()}
             return
@@ -217,15 +224,19 @@ final class Wheel:NSView {
     override func draw(_ dirtyRect:NSRect){
         guard !rows.isEmpty else{return}
         let first=hits.isEmpty
-        let font=NSFont.systemFont(ofSize:15,weight:.medium)
-        let width=min(275,max(176,(rows.map{($0.title as NSString).size(withAttributes:[.font:font]).width}.max() ?? 0)+51))
-        let step:CGFloat=42
+        let large=prefs.bool(forKey:"largeMenu")
+        let contrast=NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let font=NSFont.systemFont(ofSize:large ? 19:15,weight:.medium)
+        let width=min(large ? 328:275,max(large ? 215:176,(rows.map{($0.title as NSString).size(withAttributes:[.font:font]).width}.max() ?? 0)+51))
+        let step:CGFloat=large ? 54:42
         let height=CGFloat(rows.count)*step+12
         let origin=rows.count==3 ? 1:0
-        let x=max(8,min(bounds.width-width-98,spot.x-24))
-        let y=max(12+height-27-CGFloat(origin)*step,min(bounds.height-14-27-CGFloat(origin)*step,spot.y))
+        let mirrored=spot.x>width+72 && (prefs.bool(forKey:"wingLeft") || spot.x+width+72>bounds.width)
+        let center=step/2+6+CGFloat(origin)*step
+        let y=max(height-center+10,min(bounds.height-center-10,spot.y))
+        let x=mirrored ? min(bounds.width-56,max(width+72,spot.x-24)):max(8,min(bounds.width-width-98,spot.x-24))
         hub=CGPoint(x:x+24,y:y)
-        let box=CGRect(x:x+86,y:y+27+CGFloat(origin)*step-height,width:width,height:height)
+        let box=CGRect(x:mirrored ? x-width-38:x+86,y:y+center-height,width:width,height:height)
         func row(_ i:CGFloat)->CGRect {
             CGRect(x:box.minX+6,y:box.maxY-6-(i+1)*step+2,width:width-12,height:step-4)
         }
@@ -234,19 +245,24 @@ final class Wheel:NSView {
         NSGraphicsContext.saveGraphicsState()
         let shadow=NSShadow();shadow.shadowBlurRadius=10;shadow.shadowOffset=CGSize(width:0,height:-3)
         shadow.shadowColor=NSColor.black.withAlphaComponent(0.30);shadow.set()
-        NSColor(white:0.075,alpha:0.985).setFill();panel.fill()
+        NSColor(white:contrast ? 0:0.075,alpha:contrast ? 1:0.985).setFill();panel.fill()
         NSColor.white.setFill();disc.fill()
         NSGraphicsContext.restoreGraphicsState()
         NSColor.white.withAlphaComponent(0.24).setStroke();panel.lineWidth=0.8;panel.stroke()
         NSColor.black.withAlphaComponent(0.35).setStroke();disc.stroke()
         let white=NSBezierPath(roundedRect:row(position),xRadius:19,yRadius:19)
         NSColor.white.setFill();white.fill()
+        if contrast {
+            NSColor.white.setStroke();panel.lineWidth=2;panel.stroke()
+            let inner=NSBezierPath(roundedRect:row(position).insetBy(dx:2,dy:2),xRadius:17,yRadius:17)
+            NSColor.black.setStroke();inner.lineWidth=1.5;inner.stroke()
+        }
         let style=NSMutableParagraphStyle();style.lineBreakMode = .byTruncatingMiddle
         func drawLabels(_ ink:NSColor){
             for (i,choice) in rows.enumerated(){
                 let r=row(CGFloat(i));hits[i]=r
                 let label=choice.title.prefix(1).uppercased()+choice.title.dropFirst()
-                (label as NSString).draw(in:r.insetBy(dx:15,dy:9),withAttributes:[.font:font,.foregroundColor:ink,.paragraphStyle:style])
+                (label as NSString).draw(in:r.insetBy(dx:15,dy:large ? 12:9),withAttributes:[.font:font,.foregroundColor:ink,.paragraphStyle:style])
             }
         }
         drawLabels(.white)
@@ -257,7 +273,7 @@ final class Wheel:NSView {
             let k=23/max(image.size.width,image.size.height)
             image.draw(in:CGRect(x:hub.x-image.size.width*k/2,y:y-image.size.height*k/2,width:image.size.width*k,height:image.size.height*k))
         }
-        let angle=atan2(row(position).midY-y,66)
+        let angle=atan2(row(position).midY-y,mirrored ? -66:66)
         func vertex(_ a:CGFloat,_ b:CGFloat)->CGPoint{
             CGPoint(x:hub.x+a*cos(angle)-b*sin(angle),y:y+a*sin(angle)+b*cos(angle))
         }
