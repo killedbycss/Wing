@@ -22,7 +22,11 @@ enum ClipboardKind {
     }
     static func media(_ pb:NSPasteboard)->String? {
         guard Memory.readable(pb),let items=pb.pasteboardItems else{return nil}
-        if items.contains(where:{$0.types.contains(where:{$0.rawValue.lowercased().contains("figma")})}) {return "Объект Figma"}
+        if items.contains(where:{item in
+            if item.types.contains(where:{$0.rawValue.lowercased().contains("figma")}) {return true}
+            guard let html=item.data(forType:.html),html.count<8*1024*1024 else{return false}
+            return html.range(of:Data("<!--(figma".utf8)) != nil
+        }) {return "Объект Figma"}
         let count=items.filter {item in
             if item.types.contains(where:{UTType($0.rawValue)?.conforms(to:.image)==true}) {return true}
             guard let file=item.string(forType:.fileURL),let url=URL(string:file),url.isFileURL else{return false}
@@ -94,7 +98,7 @@ final class Flyout:NSPanel {
     }
     static func show<V:View>(_ content:V,height:CGFloat,at point:CGPoint){
         active?.dismiss()
-        LanguageTool.prompt?.orderOut(nil)
+        Notice.dismiss()
         let size=CGSize(width:364,height:height)
         guard let f=NSScreen.screens.first(where:{$0.frame.contains(point)})?.visibleFrame.insetBy(dx:8,dy:8) else{return}
         let x=max(f.minX,min(f.maxX-size.width,point.x+6))
@@ -118,9 +122,8 @@ final class Flyout:NSPanel {
     }
     static func history(_ memory:Memory,_ focus:Focus){
         guard !focus.secure else{return}
-        let entries=Shelf.entries(memory.current()?.text,memory.pins,memory.items.map(\.text))
-        let media=ClipboardKind.media(.general)
-        show(Shelf(memory:memory,focus:focus,entries:entries,media:media),height:Shelf.height(entries.count)+(media==nil ? 0:30),at:focus.anchor)
+        memory.refreshBoard()
+        show(Shelf(memory:memory,focus:focus),height:Shelf.height(memory.rows.count),at:focus.anchor)
     }
 }
 
@@ -149,36 +152,41 @@ struct FlyoutHeader:View {
 
 struct Shelf:View {
     @ObservedObject var memory:Memory
-    let focus:Focus,entries:[String]
-    var media:String?=nil
+    let focus:Focus
+    var entries:[String]?=nil
     @State private var pointer:CGPoint?
-    @State private var removed=Set<String>()
     @Namespace private var marker
     @Environment(\.accessibilityReduceMotion) var still
     @State var index=0
     @State var query=""
     @FocusState var searching:Bool
-    static func height(_ count:Int)->CGFloat {CGFloat(133+max(2,min(count,6))*40)}
+    static func height(_ count:Int)->CGFloat {CGFloat(118+max(2,min(count,6))*50)}
     static func entries(_ current:String?,_ pins:[String],_ items:[String])->[String]{
         var seen=Set<String>()
         return ([current].compactMap{$0}+pins+items).filter{valid($0) && seen.insert($0).inserted}
     }
-    var matches:[String] {entries.filter{!removed.contains($0) && (query.isEmpty || $0.localizedCaseInsensitiveContains(query))}}
-    func choose(_ value:String){
-        Flyout.active?.dismiss()
-        if focus.canWrite {focus.paste(value)} else {memory.copy(value)}
+    var matches:[BoardRecord] {
+        (entries?.map{BoardRecord.string($0)} ?? memory.rows).filter{$0.matches(query)}
     }
-    func row(_ i:Int,_ value:String)->some View {
+    func choose(_ value:BoardRecord){
+        Flyout.active?.dismiss()
+        _=memory.select(value,focus:focus)
+    }
+    func row(_ i:Int,_ value:BoardRecord)->some View {
         Button{choose(value)}label:{
-            HStack(spacing:10){
-                Image(systemName:memory.pins.contains(value) ? "pin":ClipboardKind.icon(value)).frame(width:16)
-                Text(Clip(text:value).title).lineLimit(1).truncationMode(.middle)
+            HStack(spacing:10) {
+                BoardIcon(record:value).id(value.id)
+                VStack(alignment:.leading,spacing:2){
+                    Text(verbatim:value.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                    Text(verbatim:memory.subtitle(value)).font(.caption).opacity(0.7).lineLimit(1)
+                }
                 Spacer(minLength:0)
+                if memory.pinned(value) {Image(systemName:"pin.fill").font(.caption)}
                 if index==i {Image(systemName:"return")}
-            }.padding(.horizontal,12).frame(height:38)
+            }.padding(.horizontal,12).frame(height:48)
             .foregroundColor(index==i ? .black:.white)
             .background {
-                if index==i {Capsule().fill(.white).matchedGeometryEffect(id:"selection",in:marker)}
+                if index==i {RoundedRectangle(cornerRadius:14).fill(.white).matchedGeometryEffect(id:"selection",in:marker)}
             }
             .contentShape(Rectangle())
         }.buttonStyle(.plain).id(i)
@@ -189,38 +197,41 @@ struct Shelf:View {
             pointer=nil
             index=i
         }
-        .help(String(value.prefix(600)))
+        .help(value.files.isEmpty ? value.title:value.files.map(\.lastPathComponent).joined(separator:"\n"))
         .contextMenu {
-            if let link=Clip(text:value).webLink,let url=link.url {
+            if let text=value.plain,let link=Clip(text:text).webLink,let url=link.url {
                 if let open=Wheel.application(link,url) {
-                    Button(open.title){Flyout.active?.dismiss();open.run()}
-                }
-                Button("В браузере"){Flyout.active?.dismiss();Wheel.browser(url)}
-                if let clean=link.clean {Button("Скопировать без меток"){Flyout.active?.dismiss();memory.copy(clean)}}
-                if link.text.utf8.count<1900 {Button("QR-код…"){Flyout.active?.dismiss();QRCard.show(link.text)}}
-            } else if let action=DataAction.detect(value) {
-                Button(action.title){Flyout.active?.dismiss();action.open()}
-            }
-            Button(memory.pins.contains(value) ? "Открепить":"Закрепить"){memory.togglePin(value)}
-            if memory.items.contains(where:{$0.text==value}) {
-                Button("Удалить из истории",role:.destructive){
-                    memory.items.removeAll{$0.text==value}
-                    memory.save()
-                    if !memory.pins.contains(value) && memory.current()?.text != value {
-                        removed.insert(value)
-                        index=min(index,max(0,matches.count-1))
+                    Button {Flyout.active?.dismiss();open.run()} label:{
+                        Label {Text(open.title)} icon:{
+                            if let image=open.artwork {Image(nsImage:image).resizable().frame(width:16,height:16)}
+                            else {Image(systemName:open.symbol)}
+                        }
                     }
                 }
+                Button {Flyout.active?.dismiss();Wheel.browser(url)} label:{
+                    Label {Text("В браузере")} icon:{
+                        if let image=LinkOpener.icon(LinkOpener.browser) {Image(nsImage:image).resizable().frame(width:16,height:16)}
+                        else {Image(systemName:"globe")}
+                    }
+                }
+                if let clean=link.clean {Button("Скопировать без меток"){Flyout.active?.dismiss();memory.copy(clean)}}
+                if link.text.utf8.count<1900 {Button("QR-код…"){Flyout.active?.dismiss();QRCard.show(link.text)}}
+            } else if let text=value.plain,let action=DataAction.detect(text) {
+                Button(action.title){Flyout.active?.dismiss();action.open()}
+            }
+            if value.reusable {
+                Button(memory.pinned(value) ? "Открепить":"Закрепить"){memory.pin(value)}
+                Button("Скопировать в macOS"){Flyout.active?.dismiss();memory.select(value)}
+            }
+            if !value.files.isEmpty {Button("Показать в Finder"){Flyout.active?.dismiss();NSWorkspace.shared.activateFileViewerSelecting(value.files)}}
+            if memory.live?.id != value.id && !memory.pinned(value) {
+                Button("Удалить из истории",role:.destructive){memory.forget(value)}
             }
         }
     }
     var body:some View {
         VStack(spacing:8){
             FlyoutHeader(icon:"doc.on.clipboard",title:"Буфер")
-            if let media {
-                Label(media+"  ·  Оригинал в системном буфере",systemImage:"photo.on.rectangle")
-                    .font(.caption).foregroundStyle(.secondary).frame(height:22)
-            }
             HStack {
                 Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
                 TextField("Найти фрагмент",text:$query).textFieldStyle(.plain).focused($searching)
@@ -229,7 +240,7 @@ struct Shelf:View {
                 Text(String(matches.count)).monospacedDigit().foregroundStyle(.secondary)
             }.padding(.horizontal,10).frame(height:30).background(.white.opacity(0.08),in:Capsule())
             if matches.isEmpty {
-                Text(entries.isEmpty ? "Скопируй текст или ссылку":"Нет совпадений").foregroundStyle(.secondary).frame(maxHeight:.infinity)
+                Text(query.isEmpty ? "Скопируй текст, файл или изображение":"Нет совпадений").foregroundStyle(.secondary).frame(maxHeight:.infinity)
             } else {
                 ScrollViewReader {proxy in
                     ScrollView {
@@ -244,9 +255,14 @@ struct Shelf:View {
             HStack {
                 Text("↑ ↓   Выбор").foregroundStyle(.secondary)
                 Spacer()
-                Label(focus.canWrite ? (focus.target.length>0 ? "Заменить выделение":"Вставить"):"Скопировать",systemImage:"arrow.right").accessibilityHint("Свайп вправо или Return")
+                Label(focus.canWrite && matches.indices.contains(index) && matches[index].plain != nil ? (focus.target.length>0 ? "Заменить выделение":"Вставить"):"В буфер macOS",systemImage:"arrow.right").accessibilityHint("Свайп вправо или Return")
             }.font(.caption).padding(.horizontal,5)
-        }.padding(14).onAppear {
+        }.padding(14)
+        .onChange(of:matches.map(\.id)){_ in index=0;pointer=NSEvent.mouseLocation}
+        .onChange(of:memory.live?.id){_ in index=0;pointer=NSEvent.mouseLocation}
+        .onDisappear{if entries==nil {memory.watchBoard(false)}}
+        .onAppear {
+            if entries==nil {memory.watchBoard(true)}
             pointer=NSEvent.mouseLocation
             searching=true
             Flyout.active?.confirm={

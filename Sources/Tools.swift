@@ -58,17 +58,8 @@ enum Quick {
         }
     }
     static func feedback(_ text:String) {
-        let font=NSFont.systemFont(ofSize:14,weight:.medium)
-        let width=min(510,max(210,ceil((text as NSString).size(withAttributes:[.font:font]).width)+32))
-        let pop=NSPanel(contentRect:NSRect(x:0,y:0,width:width,height:42),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
-        pop.backgroundColor = .clear;pop.isOpaque=false;pop.level = .popUpMenu;pop.ignoresMouseEvents=true
-        let label=NSTextField(labelWithString:text)
-        label.alignment = .center;label.textColor = .white;label.font = font
-        label.frame=NSRect(x:0,y:12,width:width,height:20)
-        let v=NSView(frame:NSRect(x:0,y:0,width:width,height:42))
-        v.wantsLayer=true;v.layer?.backgroundColor=NSColor(white:0.11,alpha:0.96).cgColor;v.layer?.cornerRadius=21;v.addSubview(label)
-        pop.contentView=v
-        pop.center();pop.orderFrontRegardless()
-        DispatchQueue.main.asyncAfter(deadline:.now()+1.25){pop.orderOut(nil)}
+        let success=["Скопировано","Закреплено","Откреплено","PNG сохранён","QR-код скопирован"].contains(text)
+        if success && prefs.bool(forKey:"hideSuccess"){return}
+        Notice.show(text,symbol:success ? "checkmark":text.hasPrefix("Раскладка") ? "keyboard":"info")
     }
 }

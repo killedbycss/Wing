@@ -17,6 +17,8 @@ struct Dashboard:View {
     @AppStorage("deletions") var deletions=false
     @AppStorage("reverse") var reverse=true
     @AppStorage("qr") var qr=false
+    @AppStorage("muteCopy") var muteCopy=false
+    @AppStorage("hideSuccess") var hideSuccess=false
     @State var training=false
     @State var tab=0
     @State var query=""
@@ -24,8 +26,8 @@ struct Dashboard:View {
     @State var trusted=AXIsProcessTrusted()
     @State var tested=false
     var tint:Color {.primary}
-    let tabs=["Жест","Буфер","Оформление","Доступ","Команды"]
-    let icons=["hand.draw","doc.on.clipboard","paintpalette","lock.shield","slider.horizontal.3"]
+    let tabs=["Жест","Буфер","Оформление","Доступ","Команды","Расписание"]
+    let icons=["hand.draw","doc.on.clipboard","paintpalette","lock.shield","slider.horizontal.3","calendar.badge.clock"]
     var body:some View {
         Group {
             if training {LessonView(lesson:memory.lesson,done:{training=false})} else if ready { settings } else { intro }
@@ -76,7 +78,7 @@ struct Dashboard:View {
     var settings:some View {
         VStack(spacing:0) {
             HStack(spacing:8) {
-                ForEach([0,4,1,2,3],id:\.self){i in
+                ForEach([0,4,1,5,2,3],id:\.self){i in
                     Button {tab=i} label:{
                         VStack(spacing:4){Image(systemName:icons[i]).font(.system(size:19)).frame(height:23);Text(tabs[i]).font(.system(size:12,weight:.medium))}
                             .frame(width:102,height:54).foregroundStyle(i==tab ? tint:Color.secondary)
@@ -105,6 +107,7 @@ struct Dashboard:View {
                         Toggle("Снег в панели настроек",isOn:$snow).toggleStyle(.switch).controlSize(.small)
                     }.frame(width:390).multilineTextAlignment(.center)
                 case 4:ActionPage()
+                case 5:SchedulePage(memory:memory)
                 default:access
                 }
             }.padding(tab==0 ? 0:30).frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -114,52 +117,63 @@ struct Dashboard:View {
         Group {
             VStack(spacing:9){
                 TextField("Поиск в буфере",text:$query).textFieldStyle(.roundedBorder).controlSize(.large)
-                let filtered = (memory.pins.map{Clip(text:$0)} + memory.items.filter{!memory.pins.contains($0.text)}).filter{query.isEmpty || $0.text.localizedCaseInsensitiveContains(query)}
+                let filtered=memory.rows.filter{$0.matches(query)}
                 if filtered.isEmpty {
-                    VStack(spacing:14){
-                        Image(systemName:"square.on.square.dashed").font(.system(size:36)).foregroundStyle(tint)
-                        Text(query.isEmpty ? "Буфер пока пуст":"Совпадений нет").font(.headline)
-                        if query.isEmpty {Button("Взять из буфера macOS"){memory.read()}}
-                    }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                    VStack(spacing:12){
+                        Image(systemName:"doc.on.clipboard").font(.system(size:31))
+                        Text(query.isEmpty ? "Скопируй текст, фото или файл":"Совпадений нет")
+                    }.foregroundStyle(.secondary).frame(maxWidth:.infinity,maxHeight:.infinity)
                 } else {
                     ScrollView {
                         LazyVStack(spacing:0){
-                            ForEach(filtered){c in
-                                HStack{
-                                    Image(systemName:c.deleted ? "delete.left":ClipboardKind.icon(c.text)).foregroundStyle(tint).frame(width:22)
-                                    VStack(alignment:.leading){
-                                        Text(c.title).lineLimit(1)
-                                        if memory.pins.contains(c.text){Text("Закреплено").font(.caption)}else{Text(c.date,style:.time).font(.caption).foregroundStyle(.secondary)}
-                                    }
-                                    Spacer()
-                                    Button{memory.togglePin(c.text)} label:{Image(systemName:memory.pins.contains(c.text) ? "pin.fill":"pin")}.help("Закрепить или открепить")
-                                    Button{memory.copy(c.text)} label:{Image(systemName:"doc.on.doc")}.help("Копировать")
-                                    Button{memory.items.removeAll{$0.id==c.id};memory.save()} label:{Image(systemName:"xmark.circle")}.help("Забыть").disabled(memory.pins.contains(c.text))
-                                }.buttonStyle(.borderless).padding(10)
-                                Divider()
-                            }
+                            ForEach(filtered){r in boardRow(r);Divider()}
                         }
                     }
                 }
                 Divider()
-                HStack {Button("Добавить копию"){memory.read()};Spacer();Button("Очистить"){clearing=true}.disabled(memory.items.isEmpty)}
-            }.padding(12).background(.background,in:RoundedRectangle(cornerRadius:16)).frame(width:380)
-                .confirmationDialog("Забыть всю историю Wing?",isPresented:$clearing){Button("Забыть всё",role:.destructive){memory.items=[];memory.save();memory.message=""}}
-            VStack(alignment:.leading,spacing:13){
+                HStack {
+                    Button("Открыть буфер"){Flyout.history(memory,Focus())}
+                    Spacer()
+                    Button("Очистить историю"){clearing=true}.disabled(memory.items.isEmpty && memory.objects.isEmpty)
+                }
+            }.padding(12).background(.background,in:RoundedRectangle(cornerRadius:16)).frame(width:376)
+            .onAppear{memory.watchBoard(true)}.onDisappear{memory.watchBoard(false)}
+            .onReceive(NotificationCenter.default.publisher(for:NSWindow.didBecomeKeyNotification)){note in
+                guard let window=note.object as? NSWindow,window === (NSApp.delegate as? Wing)?.win else{return}
+                memory.refreshBoard()
+            }
+            .confirmationDialog("Забыть историю Wing? Закрепления и буфер macOS сохранятся.",isPresented:$clearing){
+                Button("Очистить",role:.destructive){memory.items=[];memory.objects=[];memory.save();memory.message=""}
+            }
+            VStack(alignment:.leading,spacing:11){
                 title("Буфер")
                 if memory.locked {Button("Разблокировать архив…"){memory.unlock()}}
-                Toggle("Запоминать копии",isOn:$capture).toggleStyle(.switch)
-                Toggle("Подсказка после копирования",isOn:$offerShelf).toggleStyle(.switch)
-                Toggle("Предлагать вход в Zoom",isOn:$offerZoom).toggleStyle(.switch)
-                    .help("Для ссылок macOS. Для приглашений обычным текстом включи подсказку после копирования или вызови Wing вручную.")
-                note("В крыле нажми Tab и начни вводить текст для поиска.")
+                Toggle("Запоминать копии",isOn:$capture)
+                Text("Метка macOS у текущей копии. Для файлов сохраняется путь к оригиналу.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 Divider()
-                Button("Открыть буфер"){Flyout.history(memory,Focus())}.controlSize(.large)
-
+                Toggle("Подсказки при копировании",isOn:Binding(get:{!muteCopy},set:{muteCopy = !$0;Notice.dismiss(.copy)}))
+                if !muteCopy {
+                    Toggle("Ссылки и другие копии",isOn:$offerShelf).onChange(of:offerShelf){_ in Notice.dismiss(.copy)}
+                    Toggle("Встречи Zoom",isOn:$offerZoom).onChange(of:offerZoom){_ in Notice.dismiss(.copy)}
+                }
+                Toggle("Подтверждения действий",isOn:Binding(get:{!hideSuccess},set:{hideSuccess = !$0}))
+                Divider()
                 HStack{Button("Экспорт…"){memory.backup(false)};Button("Импорт…"){memory.backup(true)}}
-                if !memory.message.isEmpty {Text(memory.message).font(.caption).foregroundStyle(.secondary)}
-            }.frame(maxWidth:.infinity,alignment:.leading)
+                if !memory.message.isEmpty {Text(memory.message).font(.caption).foregroundStyle(.secondary).lineLimit(2)}
+            }.toggleStyle(.switch).controlSize(.small).frame(maxWidth:.infinity,alignment:.leading)
         }
+    }
+    func boardRow(_ r:BoardRecord)->some View {
+        HStack(spacing:9){
+            BoardIcon(record:r)
+            VStack(alignment:.leading,spacing:4){
+                Text(verbatim:r.title).lineLimit(1).truncationMode(.middle)
+                Text(verbatim:memory.subtitle(r)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }.frame(maxWidth:.infinity,alignment:.leading)
+            Button{memory.pin(r)}label:{Image(systemName:memory.pinned(r) ? "pin.fill":"pin")}.disabled(!r.reusable).help("Закрепить или открепить")
+            Button{memory.select(r)}label:{Image(systemName:"doc.on.doc")}.help("Скопировать в macOS")
+            Button{memory.forget(r)}label:{Image(systemName:"xmark.circle")}.disabled(memory.pinned(r) || r.id==memory.live?.id).help("Забыть")
+        }.buttonStyle(.borderless).padding(.vertical,9).padding(.horizontal,4)
     }
     var access:some View {
         HStack(alignment:.top,spacing:27){
@@ -193,7 +207,7 @@ struct Dashboard:View {
                 Toggle("Перевод при смене раскладки",isOn:$offer).disabled(!trusted && !offer)
                 note("Предлагать перевод выделения или строки перед курсором.")
                 Toggle("Хранить после выхода",isOn:$persist).disabled(memory.locked).onChange(of:persist){_ in memory.save()}
-                note("До 40 записей в зашифрованном архиве. Выключение удаляет архив.")
+                note("До 40 текстовых копий. Закрепления хранятся отдельно. Остальные файлы и фото забываются при выходе.")
                 Toggle("Удалённое в TextEdit",isOn:$deletions).disabled(!trusted && !deletions).onChange(of:deletions){v in if !v {memory.removal=nil;memory.watcher=DeletionWatch()}}
                 note("Удерживай выделение секунду перед удалением. Wing сохранит его на 10 минут.")
             }.frame(maxWidth:.infinity,alignment:.leading)

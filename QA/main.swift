@@ -2,7 +2,9 @@ import SwiftUI
 let app = NSApplication.shared
 app.appearance=NSAppearance(named:.aqua)
 checkLinks()
-let m=Memory()
+let fixtureBoard=NSPasteboard.withUniqueName()
+defer {fixtureBoard.releaseGlobally()}
+let m=Memory(board:fixtureBoard)
 prefs.register(defaults:["sensitivity":24.0,"tapGap":0.34,"reverse":true])
 let w=Wheel(frame:NSRect(x:0,y:0,width:440,height:350))
 w.spot=CGPoint(x:85,y:170)
@@ -60,7 +62,25 @@ capture(Welcome(lesson:m.lesson,done:{},page:2),"Features15")
 capture(ActionPage().padding(36),"Actions15")
 capture(GesturePage(lesson:m.lesson,haptic:.constant(true),demo:{}),"Gesture15")
 capture(Dashboard(memory:m,tab:2).settings,"Appearance15")
-capture(Dashboard(memory:m,tab:1).settings,"History15")
+boardChecks(m)
+m.refreshBoard()
+capture(Dashboard(memory:m,tab:1).settings,"History16")
+m.refreshBoard()
+let mixedHeight=Shelf.height(m.rows.count)
+let mixed=NSHostingView(rootView:Shelf(memory:m,focus:Focus()).frame(width:364,height:mixedHeight).modifier(Shell()))
+win.contentView=mixed;win.setContentSize(NSSize(width:364,height:mixedHeight))
+RunLoop.main.run(until:Date().addingTimeInterval(0.22))
+precondition(m.rows.count==5 && mixed.bounds.height==mixedHeight)
+render("Mixed16",mixed)
+let fixture=scheduleChecks()
+m.reminders=[fixture]
+capture(Dashboard(memory:m,tab:5).settings,"Schedule16")
+capture(SchedulePage(memory:m,draft:fixture).padding(34),"Edit16")
+capture(VStack(spacing:26){
+    NoticeCard(title:"Скопировано").fixedSize()
+    NoticeCard(title:"Открыть в браузере",detail:"Скопировано · example.org",symbol:"globe",artwork:LinkOpener.icon(LinkOpener.browser),action:{}).frame(width:342)
+    NoticeCard(title:"Войти в Zoom",detail:"10:00 · Командный созвон",symbol:"video",artwork:LinkOpener.icon(NSWorkspace.shared.urlForApplication(toOpen:URL(string:"zoommtg://zoom.us")!)),action:{}).frame(width:342)
+}.frame(maxWidth:.infinity,maxHeight:.infinity),"NoticeDark16")
 capture(Dashboard(memory:m,tab:3).settings,"Access15")
 capture(Dashboard(memory:m,tab:4).settings,"Commands15")
 capture(Dashboard(memory:m,tab:0).settings,"Settings15")
@@ -83,8 +103,20 @@ for f in [Focus(unknown:true),Focus(editing:true),Focus()] {
     precondition(zoom.rows[zoom.root].title=="Войти в Zoom")
     win.contentView=zoom
     win.setContentSize(sampleSize)
-    render("Zoom15",zoom)
+    render("Zoom16",zoom)
+    if LinkOpener.system.handles(URL(string:"zoommtg://zoom.us")!) {precondition(zoom.rows[zoom.root].artwork != nil)}
+    let browser=zoom.rows.firstIndex{$0.title=="В браузере"}!
+    if LinkOpener.browser != nil {precondition(zoom.rows[browser].artwork != nil)}
+    zoom.root=browser
+    zoom.position=CGFloat(browser)
+    render("Browser16",zoom)
 }
+for inferred in [true,false] {
+    let inline=Wheel(frame:w.frame)
+    inline.configure(m,focus:Focus(editing:true,clip:Clip(text:"Привет, как дела?"),inferred:inferred),copied:invite,settings:{})
+    precondition(inline.rows.contains{$0.symbol=="character.bubble"} && !inline.rows.contains{$0.symbol=="video.fill"})
+}
+print("Field text has priority. Browser handler:",LinkOpener.browser?.lastPathComponent ?? "unknown")
 if let image=Quick.code("https://example.org") {
     let card=NSHostingView(rootView:QRCard(image:image,host:"example.org").frame(width:364,height:406).modifier(Shell()))
     win.contentView=card
@@ -216,3 +248,24 @@ precondition(confirms==2)
 swipeRight(freshPanel)
 precondition(confirms==3)
 print("No confirmation from opening gesture")
+Notice.show("Скопировано")
+guard let regular=Notice.active else{fatalError("notice missing")}
+precondition(regular.panel.ignoresMouseEvents && regular.panel.frame.height>=44)
+Notice.show("Открыть в браузере",detail:"Скопировано · example.org",kind:.copy){}
+guard let action=Notice.active else{fatalError("action missing")}
+precondition(action !== regular && !action.panel.ignoresMouseEvents)
+precondition(action.panel.frame.height>=52 && action.panel.frame.width>=320)
+Notice.dismiss(.hint)
+precondition(Notice.active===action)
+Notice.dismiss(.copy)
+RunLoop.main.run(until:Date().addingTimeInterval(0.42))
+precondition(Notice.active==nil && !action.panel.isVisible && !regular.panel.isVisible)
+print("Native notification sizing, replacement and dismissal OK")
+m.refreshBoard()
+let oldLive=m.live!
+fixtureBoard.clearContents()
+fixtureBoard.setString("New copy",forType:.string)
+precondition(!m.select(oldLive))
+precondition(fixtureBoard.string(forType:.string)=="New copy")
+Notice.dismiss()
+print("Stale clipboard selection rejected")

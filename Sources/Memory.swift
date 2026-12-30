@@ -16,7 +16,7 @@ final class Memory:ObservableObject {
     private var interactive=false
     func storageKey()throws->SymmetricKey {
         if let key {return key}
-        let existing=prefs.data(forKey:"sealedPins") != nil || FileManager.default.fileExists(atPath:archiveURL.path)
+        let existing=prefs.data(forKey:"sealedPins") != nil || prefs.data(forKey:"sealedSchedule") != nil || FileManager.default.fileExists(atPath:Self.mediaURL.path) || FileManager.default.fileExists(atPath:archiveURL.path)
         let newKey=try Vault.key(create:!existing,interactive:interactive)
         key=newKey
         return newKey
@@ -30,9 +30,23 @@ final class Memory:ObservableObject {
     }
     let shortcut = "Wing"
     let lesson=Lesson()
-    private var copiedAt = -100.0
-    var recentCopy:Bool {change != NSPasteboard.general.changeCount || ProcessInfo.processInfo.systemUptime-copiedAt<30}
-    var change = NSPasteboard.general.changeCount
+    @Published var live:BoardRecord?
+    @Published var objects=[BoardRecord]()
+    @Published var pinnedObjects=[BoardRecord]()
+    @Published var reminders=[Reminder]()
+    var liveVersion = -1
+    var nextCheck=Date.distantPast
+    var observers=0
+    func watchBoard(_ visible:Bool) {
+        observers=max(0,observers+(visible ? 1:-1))
+        if visible {refreshBoard()} else if observers==0 {live=nil;liveVersion = -1}
+    }
+    let board:NSPasteboard
+    var change:Int
+    init(board:NSPasteboard = .general) {
+        self.board=board
+        self.change=board.changeCount
+    }
     var watcher = DeletionWatch()
     // The fragment belongs only to the TextEdit field that lost it.
     // It never enters the clipboard history, export, or archive.
@@ -75,6 +89,13 @@ final class Memory:ObservableObject {
             } else if let legacy=prefs.stringArray(forKey:"pins"){
                 try storePins(legacy)
             }
+            if fm.fileExists(atPath:Self.mediaURL.path) {
+                let data=try Vault.open(Data(contentsOf:Self.mediaURL),storageKey(),"objects")
+                pinnedObjects=try PropertyListDecoder().decode([BoardRecord].self,from:data)
+            }
+            if let data=prefs.data(forKey:"sealedSchedule"){
+                reminders=try JSONDecoder().decode([Reminder].self,from:Vault.open(data,storageKey(),"schedule"))
+            }
             if prefs.bool(forKey:"persist") {
                 if fm.fileExists(atPath:archiveURL.path) {
                     let data=try Vault.open(Data(contentsOf:archiveURL),storageKey(),"history")
@@ -99,13 +120,16 @@ final class Memory:ObservableObject {
         timer?.tolerance = 0.08
     }
     func poll() {
-        let pb = NSPasteboard.general
+        let pb = board
         if change != pb.changeCount {
-            copiedAt=ProcessInfo.processInfo.systemUptime
             change = pb.changeCount
-            LanguageTool.prompt?.orderOut(nil)
+            Notice.dismiss(.copy)
+            if observers>0 && (Flyout.active != nil || (NSApp.delegate as? Wing)?.win?.isVisible != false) {
+                refreshBoard()
+            } else {live=nil;liveVersion = -1}
             handleCopy(pb)
         }
+        checkSchedule()
         if prefs.bool(forKey:"deletions") {
             let pending=watcher.pending
             let now=ProcessInfo.processInfo.systemUptime
@@ -118,23 +142,26 @@ final class Memory:ObservableObject {
     // Plain text stays opt-in for background inspection.
     private func handleCopy(_ pb:NSPasteboard) {
         let capture=prefs.bool(forKey:"capture")
-        let offer=prefs.bool(forKey:"offerShelf")
-        let zoom=prefs.bool(forKey:"offerZoom")
+        let offer = !prefs.bool(forKey:"muteCopy") && prefs.bool(forKey:"offerShelf")
+        let zoom = !prefs.bool(forKey:"muteCopy") && prefs.bool(forKey:"offerZoom")
         guard capture || offer || zoom,Self.readable(pb),
               NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.Passwords" else{return}
-        let plain=(capture || offer) ? Self.clip(from:pb):nil
-        if capture,let plain {add(plain)}
-        guard Flyout.active==nil,let app=NSApp.delegate as? Wing,
+        let record=(capture || offer) ? (liveVersion==change ? live:BoardRecord.capture(pb)):nil
+        if capture,let record {remember(record)}
+        guard offer || zoom,Flyout.active==nil,let app=NSApp.delegate as? Wing,
               app.panel?.isVisible != true,!app.studying else{return}
         let generation=change
-        let link=zoom ? (plain?.zoomInvite ?? Self.urlInvite(from:pb)):nil
-        if let link,let url=link.url,let action=Wheel.application(link,url) {
-            LanguageTool.suggest(action.title,"video.fill",NSEvent.mouseLocation){
+        let link=record?.plain.flatMap{Clip(text:$0).webLink} ?? (zoom ? Self.urlInvite(from:pb):nil)
+        if let link,let url=link.url,(link.meeting=="Zoom" ? zoom:offer) {
+            let target=Wheel.application(link,url)
+            let art=target?.artwork ?? (target==nil ? LinkOpener.artwork(for:.browser(url)):nil)
+            Notice.show(target?.title ?? "Открыть в браузере",detail:"Скопировано · "+(url.host ?? "Ссылка"),
+                        symbol:target?.symbol ?? "globe",artwork:art,kind:.copy){
                 guard pb.changeCount==generation else{return}
-                action.run()
+                if let target {target.run()} else {Wheel.browser(url)}
             }
-        } else if offer,plain != nil {
-            LanguageTool.suggest("Открыть буфер","doc.on.clipboard",NSEvent.mouseLocation){[weak self] in
+        } else if offer,link?.meeting != "Zoom",let record {
+            Notice.show("Открыть буфер",detail:"Скопировано · "+record.info,symbol:record.symbol,kind:.copy){[weak self] in
                 guard let self,pb.changeCount==generation else{return}
                 Flyout.history(self,Focus.read(beforeCaret:true))
             }
@@ -145,13 +172,18 @@ final class Memory:ObservableObject {
               let s=pb.string(forType:.URL),valid(s) else{return nil}
         return Clip(text:s).zoomInvite
     }
-    static func readable(_ pb:NSPasteboard)->Bool {
-        !(pb.types ?? []).contains(where: {
-            let s = $0.rawValue.lowercased()
-            return ["concealed","transient","autogenerated","1password","password-manager"].contains(where:s.contains)
-        })
+    static func hidden(_ type:NSPasteboard.PasteboardType)->Bool {
+        let s=type.rawValue.lowercased()
+        return ["concealed","transient","autogenerated","1password","password-manager"].contains(where:s.contains)
     }
-    func current()->Clip? {Self.clip(from:.general)}
+    static func readable(_ pb:NSPasteboard)->Bool {
+        !(pb.types ?? []).contains(where:hidden) && !(pb.pasteboardItems ?? []).contains{$0.types.contains(where:hidden)}
+    }
+    func current()->Clip? {
+        let pb=board
+        if (pb.pasteboardItems?.count ?? 0)>1 || pb.types?.contains(.fileURL)==true || ClipboardKind.media(pb) != nil {return nil}
+        return Self.clip(from:pb)
+    }
     static func clip(from pb:NSPasteboard)->Clip? {
         guard Self.readable(pb),let s = pb.string(forType:.string) ?? pb.string(forType:.URL),valid(s) else {
             return nil
@@ -164,9 +196,10 @@ final class Memory:ObservableObject {
         return clip
     }
     func read() {
-        guard let clip=current() else {message="Нужен текст или ссылка до 32 КБ.";return}
-        change=NSPasteboard.general.changeCount
-        add(clip)
+        refreshBoard()
+        guard let live,live.reusable else {message="Не удаётся сохранить копию";return}
+        change=board.changeCount
+        remember(live)
     }
     func add(_ c:Clip) {
         message = ""
@@ -193,10 +226,12 @@ final class Memory:ObservableObject {
         }
     }
     func copy(_ str:String) {
-        let pb = NSPasteboard.general
+        let pb = board
         pb.clearContents()
         guard pb.setString(str,forType:.string) else {message="Буфер недоступен";return}
         change = pb.changeCount
+        if observers>0 {refreshBoard()}
+        if prefs.bool(forKey:"capture"){add(Clip(text:str))}
         message = "Скопировано"
         Quick.feedback("Скопировано")
     }

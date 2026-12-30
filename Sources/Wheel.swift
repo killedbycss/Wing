@@ -9,9 +9,10 @@ final class Wheel:NSView {
     struct Choice {
         let title:String
         let symbol:String
+        let artwork:NSImage?
         let run:()->Void
-        init(_ title:String,_ symbol:String,_ run:@escaping ()->Void) {
-            self.title=title;self.symbol=symbol;self.run=run
+        init(_ title:String,_ symbol:String,artwork:NSImage?=nil,_ run:@escaping ()->Void) {
+            self.artwork=artwork;self.title=title;self.symbol=symbol;self.run=run
         }
     }
     var rows = [Choice]()
@@ -67,12 +68,16 @@ final class Wheel:NSView {
             push(history)
             return
         }
-        if let link=focus.clip?.webLink ?? copied?.webLink,let url=link.url {
+        if let link=focus.clip == nil ? copied?.webLink:focus.clip?.webLink,let url=link.url {
             let pin=Choice(memory.pins.contains(link.text) ? "Открепить":"Закрепить","pin"){memory.togglePin(link.text)}
-            let browser=Choice("В браузере","safari"){Self.browser(url)}
+            let browser=Choice("В браузере","globe",artwork:LinkOpener.artwork(for:.browser(url))){Self.browser(url)}
             let clean=link.clean.map{value in Choice("Убрать метки","link"){memory.copy(value)}}
             let qr=Choice("QR-код","qrcode"){QRCard.show(link.text)}
-            present(1,["app":Self.application(link,url),"safari":browser,"pin":pin,"link":clean,"qrcode":link.text.utf8.count<1900 ? qr:nil])
+            let secondary:Choice
+            if let source=focus.clip,source.url==nil {
+                secondary=Choice("Перевести текст","character.bubble"){LanguageTool.run(source.text,memory,focus:focus)}
+            } else {secondary=pin}
+            present(1,["app":Self.application(link,url),"safari":browser,"pin":secondary,"link":clean,"qrcode":link.text.utf8.count<1900 ? qr:nil])
             return
         }
         if focus.unknown {
@@ -119,7 +124,7 @@ final class Wheel:NSView {
         else if clip.meeting != nil {title="Войти · "+name}
         else if case .application(let link)=preferred {title="Открыть в "+(link.scheme=="figma-beta" ? "Figma Beta":name)}
         else {return nil}
-        return Choice(title,clip.meeting != nil ? "video.fill":ClipboardKind.icon(clip.text)){opener.open(clip)}
+        return Choice(title,clip.meeting != nil ? "video.fill":ClipboardKind.icon(clip.text),artwork:LinkOpener.artwork(for:preferred)){opener.open(clip)}
     }
     static func browser(_ url:URL){ LinkOpener.system.open(Clip(text:url.absoluteString),browserOnly:true) }
     func refresh() {
@@ -246,7 +251,9 @@ final class Wheel:NSView {
         }
         drawLabels(.white)
         NSGraphicsContext.saveGraphicsState();white.addClip();drawLabels(.black);NSGraphicsContext.restoreGraphicsState()
-        if let image=NSImage(systemSymbolName:rows[root].symbol,accessibilityDescription:nil)?.withSymbolConfiguration(.init(paletteColors:[.black])){
+        if let artwork=rows[root].artwork {
+            artwork.draw(in:CGRect(x:hub.x-19,y:y-19,width:38,height:38))
+        } else if let image=NSImage(systemSymbolName:rows[root].symbol,accessibilityDescription:nil)?.withSymbolConfiguration(.init(paletteColors:[.black])){
             let k=23/max(image.size.width,image.size.height)
             image.draw(in:CGRect(x:hub.x-image.size.width*k/2,y:y-image.size.height*k/2,width:image.size.width*k,height:image.size.height*k))
         }

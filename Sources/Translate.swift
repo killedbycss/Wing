@@ -363,30 +363,11 @@ extension Wing {
     }
 }
 extension LanguageTool {
-    static var prompt:NSPanel?
     static func offer(_ text:String,_ m:Memory,_ focus:Focus){
         let name="Перевести на "+(text.range(of:"[А-Яа-яЁё]",options:.regularExpression)==nil ? "русский":"английский")
         suggest(name,"character.bubble",focus.anchor){run(text,m,focus:focus)}
     }
     static func suggest(_ name:String,_ icon:String,_ point:CGPoint,action:@escaping ()->Void){
-        prompt?.orderOut(nil)
-        let p=NSPanel(contentRect:NSRect(x:0,y:0,width:244,height:44),styleMask:[.nonactivatingPanel,.borderless],backing:.buffered,defer:false)
-        p.isOpaque=false;p.backgroundColor = .clear;p.level = .popUpMenu
-        let v=Button { [weak p] in
-            p?.orderOut(nil);action()
-        } label:{
-            Label(name,systemImage:icon)
-                .font(.system(size:14,weight:.medium)).foregroundStyle(.white).frame(width:242,height:42).background(Color(white:0.13),in:Capsule())
-        }.buttonStyle(.plain)
-        p.contentView=NSHostingView(rootView:v)
-        let pt=point
-        if let f=NSScreen.screens.first(where:{$0.frame.contains(pt)})?.visibleFrame {
-            p.setFrameTopLeftPoint(NSPoint(x:max(f.minX,min(f.maxX-244,pt.x+6)),y:min(f.maxY,max(f.minY+44,pt.y-10))))
-        }
-        prompt=p;p.orderFrontRegardless()
-        DispatchQueue.main.asyncAfter(deadline:.now()+3.5){ [weak p] in
-            p?.orderOut(nil)
-            if prompt===p {prompt=nil}
-        }
+        Notice.show(name,detail:"Wing · Текст",symbol:icon,kind:.hint,point:point,action:action)
     }
 }

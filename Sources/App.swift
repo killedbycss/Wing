@@ -59,7 +59,7 @@ final class Wing:NSObject,NSApplicationDelegate {
     func invoke(quick:Bool) {
         guard !fnActive else{return}
         if let active=Flyout.active {active.dismiss();return}
-        LanguageTool.prompt?.orderOut(nil)
+        Notice.dismiss()
         if pending != nil {pending=nil;return}
         if panel?.isVisible==true {panel?.orderOut(nil);return}
         let token=UUID(),pid=NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -83,7 +83,7 @@ final class Wing:NSObject,NSApplicationDelegate {
     }
     func resolve(_ focus:Focus,quick:Bool){
         guard !focus.secure else{return}
-        let copied = focus.clip == nil || (focus.inferred && memory.recentCopy && focus.automaticCorrection==nil) ? memory.current():nil
+        let copied = focus.clip == nil ? memory.current():nil
         let invitation = focus.clip?.webLink ?? copied?.webLink
         if invitation==nil,quick,!prefs.bool(forKey:"disableQuick"),focus.canWrite,let c=focus.clip,
            let prepared=focus.automaticCorrection {

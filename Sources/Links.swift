@@ -165,8 +165,7 @@ struct LinkOpener {
             config.requiresUniversalLinks=true
             workspace.open(url,configuration:config,completionHandler:completion)
         case .browser(let url):
-            let probe=URL(string:"https://example.org")!
-            guard let handler=workspace.urlForApplication(toOpen:probe) ?? workspace.urlForApplication(withBundleIdentifier:"com.apple.Safari") else{finished(false);return}
+            guard let handler=Self.browser else{finished(false);return}
             workspace.open([url],withApplicationAt:handler,configuration:config,completionHandler:completion)
         }
     }
