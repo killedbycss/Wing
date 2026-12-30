@@ -50,17 +50,6 @@ struct Stroke {
         return horizontal ? (d>0 ? .accept:.cancel):.turn(d)
     }
 }
-extension Clip {
-    var meeting:String? {
-        guard let u=url,u.scheme=="https",let h=u.host?.lowercased(),u.port==nil,u.path.count>1 else{return nil}
-        let path=u.pathComponents
-        guard path.count==3 else{return nil}
-        if ["my.mts-link.ru","my.webinar.ru","events.webinar.ru","events.mts-link.ru","mts-link.ru"].contains(h),path[1]=="link" {return "МТС Линк"}
-        if ["telemost.yandex.ru","telemost.yandex.com","telemost.360.yandex.ru","telemost.yandex.kz"].contains(h),path[1]=="j",path[2].allSatisfy(\.isNumber){return "Телемост"}
-        if route?.0=="Zoom" {return "Zoom"}
-        return nil
-    }
-}
 struct Backup:Codable {
     var version=1
     var pins:[String]

@@ -7,11 +7,16 @@ final class Wing:NSObject,NSApplicationDelegate {
     var win:NSWindow!
     var status:NSStatusItem!
     var localEvents:Any?
-    var studying:Bool {win?.isKeyWindow==true && !prefs.bool(forKey:"intro07")}
+    var silenceLanguageUntil = 0.0
+    var fnActive:Bool {
+        CGEventSource.flagsState(.combinedSessionState).contains(.maskSecondaryFn) ||
+            CGEventSource.keyState(.combinedSessionState,key:63)
+    }
+    var studying:Bool {win?.isKeyWindow==true && (memory.lesson.practicing || !prefs.bool(forKey:"intro07"))}
     var panel:HUD?
     var probe:InputProbe?
     func applicationDidFinishLaunching(_ notification:Notification) {
-        prefs.register(defaults:["tapGap":0.34,"haptic":true,"sensitivity":24.0,"reverse":true])
+        prefs.register(defaults:["offerZoom":true,"tapGap":0.34,"haptic":true,"sensitivity":24.0,"reverse":true])
         memory.start()
         status = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
         if let url=Bundle.main.url(forResource:"MenuWing",withExtension:"svg"),let icon=NSImage(contentsOf:url) {
@@ -31,7 +36,7 @@ final class Wing:NSObject,NSApplicationDelegate {
         win.isReleasedWhenClosed=false
         win.isMovableByWindowBackground=true
         win.title="Wing"
-        win.contentView = NSHostingView(rootView:Dashboard(memory:memory,open:self.open))
+        win.contentView = NSHostingView(rootView:Dashboard(memory:memory))
         win.center()
         if !prefs.bool(forKey:"intro07") {show()}
     }
@@ -40,17 +45,23 @@ final class Wing:NSObject,NSApplicationDelegate {
     func applicationWillTerminate(_ notification:Notification){worker.sync{}}
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{show();return true}
     @objc func toggle(){
-        if !prefs.bool(forKey:"intro07") && win.isVisible && NSApp.isActive {memory.lesson.invoke()}
-        else {open(false)}
+        guard !fnActive else{return}
+        if studying {
+            guard memory.lesson.practicing else{return}
+            memory.lesson.pressed=true
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.16){self.memory.lesson.pressed=false}
+            memory.lesson.invoke()
+        }
+        else {open()}
     }
     var pending:UUID?
-    func open(_ demo:Bool) { invoke(demo,quick:false) }
-    func invoke(_ demo:Bool,quick:Bool) {
+    func open() { invoke(quick:false) }
+    func invoke(quick:Bool) {
+        guard !fnActive else{return}
         if let active=Flyout.active {active.dismiss();return}
         LanguageTool.prompt?.orderOut(nil)
         if pending != nil {pending=nil;return}
         if panel?.isVisible==true {panel?.orderOut(nil);return}
-        if demo {present(true,Focus());return}
         let token=UUID(),pid=NSWorkspace.shared.frontmostApplication?.processIdentifier
         if pid==getpid(){
             resolve(Focus.read(beforeCaret:true),quick:quick)
@@ -71,16 +82,18 @@ final class Wing:NSObject,NSApplicationDelegate {
         }
     }
     func resolve(_ focus:Focus,quick:Bool){
-        if quick,!prefs.bool(forKey:"disableQuick"),focus.canWrite,let c=focus.clip,c.url==nil,
-           Quick.likelyMistake(focus.inferred ? Focus.word(c.text):c.text) {
-            focus.correct(c.text,memory)
+        guard !focus.secure else{return}
+        let copied = focus.clip == nil || (focus.inferred && memory.recentCopy && focus.automaticCorrection==nil) ? memory.current():nil
+        let invitation = focus.clip?.webLink ?? copied?.webLink
+        if invitation==nil,quick,!prefs.bool(forKey:"disableQuick"),focus.canWrite,let c=focus.clip,
+           let prepared=focus.automaticCorrection {
+            focus.correct(c.text,memory,prepared:prepared)
             return
         }
-        present(false,focus)
+        present(focus,copied:copied)
     }
-    func present(_ demo:Bool,_ focus:Focus) {
+    func present(_ focus:Focus,copied:Clip?) {
         if panel?.isVisible==true {panel?.orderOut(nil);return}
-        memory.practice=""
         let point = NSEvent.mouseLocation
         guard let screen=NSScreen.screens.first(where:{$0.frame.contains(point)}) else {return}
         let p = HUD(contentRect:screen.frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
@@ -91,7 +104,8 @@ final class Wing:NSObject,NSApplicationDelegate {
         p.setFrame(screen.frame,display:false)
         let w = Wheel(frame:NSRect(origin:.zero,size:screen.frame.size))
         w.spot = NSPoint(x:point.x-screen.frame.minX,y:point.y-screen.frame.minY)
-        w.configure(memory,demo:demo,focus:focus,settings:focus.unknown ? self.showAccess:self.show)
+        w.configure(memory,focus:focus,copied:copied,settings:focus.unknown ? self.showAccess:self.show)
+        guard !w.rows.isEmpty else{return}
         p.contentView=w
         panel=p
         p.makeKeyAndOrderFront(nil)

@@ -2,6 +2,7 @@ import AppKit
 import CoreImage
 
 enum Quick {
+    static let common:Set<String>=["привет","спасибо","дела","тебя","пишу","проверяю","сообщение","раскладка","день","добрый","всем","завтра","сейчас","время","могу","вечер","приложение","очень","world","there","good","what","this","from","пожалуйста","здравствуйте","хорошо","просто","сегодня","работа","встреча","проверка","пока","текст","hello","thanks","thank","please","morning","meeting","work","test","text","today","tomorrow"]
     static func layout(_ source:String)->String {
         let en=Array("qwertyuiop[]asdfghjkl;'zxcvbnm,.\u{60}QWERTYUIOP{}ASDFGHJKL:\"ZXCVBNM<>~")
         let ru=Array("йцукенгшщзхъфывапролджэячсмитьбюёЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭЯЧСМИТЬБЮЁ")
@@ -24,7 +25,6 @@ enum Quick {
         let original=value.lowercased(),candidate=layout(original)
         guard candidate != original,candidate.allSatisfy({$0.isLetter}) else{return false}
         // Offline fallback for installations without both spelling dictionaries.
-        let common:Set<String>=["привет","спасибо","пожалуйста","здравствуйте","хорошо","просто","сегодня","завтра","работа","встреча","сообщение","проверка","пока","текст","hello","thanks","thank","please","world","good","morning","meeting","work","test","text","today","tomorrow"]
         if common.contains(original){return false}
         if common.contains(candidate){return true}
         let checker=NSSpellChecker.shared
@@ -58,12 +58,14 @@ enum Quick {
         }
     }
     static func feedback(_ text:String) {
-        let pop=NSPanel(contentRect:NSRect(x:0,y:0,width:265,height:42),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        let font=NSFont.systemFont(ofSize:14,weight:.medium)
+        let width=min(510,max(210,ceil((text as NSString).size(withAttributes:[.font:font]).width)+32))
+        let pop=NSPanel(contentRect:NSRect(x:0,y:0,width:width,height:42),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         pop.backgroundColor = .clear;pop.isOpaque=false;pop.level = .popUpMenu;pop.ignoresMouseEvents=true
         let label=NSTextField(labelWithString:text)
-        label.alignment = .center;label.textColor = .white;label.font = .systemFont(ofSize:14,weight:.medium)
-        label.frame=NSRect(x:0,y:12,width:265,height:20)
-        let v=NSView(frame:NSRect(x:0,y:0,width:265,height:42))
+        label.alignment = .center;label.textColor = .white;label.font = font
+        label.frame=NSRect(x:0,y:12,width:width,height:20)
+        let v=NSView(frame:NSRect(x:0,y:0,width:width,height:42))
         v.wantsLayer=true;v.layer?.backgroundColor=NSColor(white:0.11,alpha:0.96).cgColor;v.layer?.cornerRadius=21;v.addSubview(label)
         pop.contentView=v
         pop.center();pop.orderFrontRegardless()

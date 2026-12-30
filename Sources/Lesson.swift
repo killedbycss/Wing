@@ -2,30 +2,28 @@ import SwiftUI
 
 // Practice is local to the settings window. No focused app or pasteboard is queried.
 final class Lesson:ObservableObject {
-    @Published var pressed=false
+    @Published var practicing=false
+    @Published var lights:[UInt16:Double]=[:]
+    @Published var pressed=false {
+        didSet {if pressed != oldValue {changed=Date.timeIntervalSinceReferenceDate}}
+    }
+    var changed=0.0
     @Published var first=false
     @Published var visible=false
     @Published var selection=1
     @Published var result=""
     @Published var direction=0
     @Published var finished=false
-    @Published var translating=false
-    func practiceMenu(){
-        reset()
-        translating=true
-        sample="привет"
-        invoke()
-    }
-    @Published var sample="ghbdtn"
+    let choices=["Закрепить","Буфер","Перевести → hello"]
+    var sample:String {finished ? "hello":"привет"}
     var stroke=Stroke()
     var taps=DoubleTap()
     var movement=0
-    var choices:[String] {
-        translating ? ["Закрепить","Буфер","Перевести → hello"] : ["Исправить → "+Quick.layout(sample),"Перевести","Закрепить"]
-    }
     func reset(){
-        translating=false;selection=1;visible=false
-        result="";direction=0;finished=false;sample="ghbdtn"
+        lights.removeAll()
+        movement+=1
+        selection=1;visible=false
+        result="";direction=0;finished=false
         stroke=Stroke();resetKey()
     }
     func resetKey(){
@@ -35,11 +33,7 @@ final class Lesson:ObservableObject {
         let fire=taps.feed(down,time,interrupted:conflict,limit:limit)
         pressed=down && !conflict
         first=taps.first != nil
-        if fire {
-            if !finished,!translating,!visible,prefs.integer(forKey:"trigger")==0,!prefs.bool(forKey:"disableQuick"),Quick.likelyMistake(sample) {
-                selection=0;visible=true;receive(.accept)
-            } else {invoke()}
-        }
+        if fire {invoke()}
         else if first && !down {
             DispatchQueue.main.asyncAfter(deadline:.now()+limit){[weak self] in
                 if self?.taps.first==time && self?.pressed==false {self?.resetKey()}
@@ -54,34 +48,44 @@ final class Lesson:ObservableObject {
     }
     func receive(_ event:Dial.Event){
         guard visible else{return}
+        result=""
         switch event {
         case .turn(let n):
-            selection=min(2,max(0,selection+n))
-            direction=n
-        case .accept,.cancel:
+            let next=min(2,max(0,selection+n))
+            guard next != selection else{return}
+            selection=next
+        case .cancel:
             visible=false
-            direction=event == .cancel ? -2:2
-            if event == .cancel {
-                result="Отменено";finished=false
-            } else if translating {
-                if selection==2 {
-                    sample="hello";result="Учебный перевод готов";finished=true
-                } else {result="Выбери «Перевести»";visible=true}
-            } else if selection==0 {
-                let changed=Quick.layout(sample)
-                finished=changed != sample
-                sample=changed;result=finished ? "Раскладка исправлена":"Введи слово для проверки"
-            } else {
-                result="Попробуй верхнюю команду";finished=false;visible=true
+            result="Отменено. Вызови Wing ещё раз."
+        case .accept:
+            guard selection==2 else {
+                result="Сначала выбери «Перевести»."
+                return
             }
+            visible=false;finished=true;result="Учебный перевод готов"
+        }
+        if practicing && prefs.bool(forKey:"haptic"){
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment,performanceTime:.now)
+        }
+        indicate(event)
+    }
+    func indicate(_ event:Dial.Event) {
+        switch event {
+        case .turn(let n):direction=n
+        case .accept:direction=2
+        case .cancel:direction = -2
         }
         movement+=1
         let tick=movement
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.55){[weak self] in
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.4){[weak self] in
             if self?.movement==tick {self?.direction=0}
         }
     }
     func handle(_ e:NSEvent)->Bool {
+        if finished {return false}
+        if e.type == .flagsChanged && e.keyCode==63 {resetKey();return false}
+        if e.type == .keyDown && !e.isARepeat {light(e.keyCode)}
+        if e.type == .flagsChanged && !e.modifierFlags.intersection([.shift,.option,.control,.command]).isEmpty { light(e.keyCode) }
         let choice=prefs.integer(forKey:"trigger")
         if e.type == .flagsChanged && choice<2 {
             let mask:NSEvent.ModifierFlags=choice==0 ? .command:.control
@@ -100,11 +104,11 @@ final class Lesson:ObservableObject {
             case 126:receive(.turn(-1))
             case 123,53:receive(.cancel)
             case 124,36,76:receive(.accept)
-            default:return false
+            default:return KeyPreview.codes.contains(e.keyCode)
             }
             return true
         }
-        return false
+        return e.type == .keyDown && e.modifierFlags.intersection([.command,.option,.control]).isEmpty && KeyPreview.codes.contains(e.keyCode)
     }
 }
 extension Stroke {
@@ -122,27 +126,25 @@ extension Stroke {
 struct LessonView:View {
     @ObservedObject var lesson:Lesson
     @AppStorage("trigger") var trigger=0
-    @AppStorage("reverse") var reverse=true
+    @Environment(\.accessibilityReduceMotion) var still
+    @Environment(\.controlActiveState) var activeState
     var done:()->Void
     var key:String {trigger==0 ? "⌘":"⌃"}
-    var opener:String {trigger==3 ? "Нажми "+Shortcut.label:trigger==2 ? "Нажми «Открыть меню»":"Дважды нажми "+key}
+    var opener:String {
+        if trigger==3 {return "Нажми "+Shortcut.label}
+        if trigger==2 {return "Нажми кнопку внизу"}
+        return "Дважды нажми "+key
+    }
+    var next:(()->Void)?=nil
     var explanation:String {
-        if lesson.finished {
-            return lesson.translating ? "В редакторе проверь перевод и нажми ↩ для замены. Tab в крыле открывает буфер." : "Слово исправлено. Теперь попробуй выбрать перевод в меню на готовом примере."
-        }
-        if lesson.visible {
-            let target=lesson.translating ? 2:0
-            if lesson.selection==target {return "Проведи двумя пальцами вправо или нажми ↩. Esc отменяет выбор."}
-            return lesson.translating ? "Прокрути до «Перевести» или нажми ↓." : "Прокрути до «Исправить» или нажми ↑."
-        }
-        if lesson.translating {return "Открой меню ещё раз и выбери «Перевести»."}
-        if trigger==0 && !prefs.bool(forKey:"disableQuick") {return "Дважды нажми и отпусти ⌘, чтобы исправить слово ниже."}
-        return opener+", чтобы выбрать исправление."
+        if lesson.finished {return "В редакторе сначала проверь перевод. Свайп влево или Esc отменяет замену."}
+        if !lesson.visible {return opener+", чтобы открыть учебное меню."}
+        if lesson.selection==2 {return "Проведи двумя пальцами вправо или нажми ↩, чтобы подтвердить перевод."}
+        if !lesson.result.isEmpty {return lesson.result+" Нажми ↓."}
+        return "Прокрути двумя пальцами до «Перевести» или нажми ↓."
     }
     func advance(){
-        if !lesson.finished {lesson.invoke()}
-        else if lesson.translating {done()}
-        else {lesson.practiceMenu()}
+        if lesson.finished {(next ?? done)()} else {lesson.invoke()}
     }
     var menu:some View {
         VStack(alignment:.leading,spacing:2){
@@ -155,11 +157,16 @@ struct LessonView:View {
                     Text(lesson.choices[i]).font(.system(size:14,weight:.semibold)).lineLimit(1).truncationMode(.middle)
                         .foregroundStyle(selected ? .black:.white)
                          .padding(.horizontal,14).frame(width:240,height:36,alignment:.leading)
-                        .background(selected ? Color.white:Color.black,in:Capsule())
-
+                        .contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
-        }.padding(6).modifier(Shell())
+        }
+        .background(alignment:.topLeading) {
+            Capsule().fill(.white).frame(width:240,height:36)
+                .offset(y:CGFloat(lesson.selection)*38)
+                .animation(still || activeState == .inactive ? nil:.easeOut(duration:0.11),value:lesson.selection)
+        }
+        .padding(6).modifier(Shell())
     }
     var body:some View {
         HStack(spacing:0){
@@ -167,14 +174,18 @@ struct LessonView:View {
                 HStack(spacing:7){
                     Image(systemName:"cursorarrow.rays")
                     Text("WING").tracking(2)
-                    Text(lesson.translating ? " /   ШАГ 2 ИЗ 2":" /   ШАГ 1 ИЗ 2").foregroundStyle(.secondary)
+                    Text(" /   ТРЕНИРОВКА").foregroundStyle(.secondary)
                 }.font(.system(size:12,weight:.medium,design:.monospaced))
                 Spacer()
-                Text(lesson.finished ? "Готово":lesson.translating ? "Выбери перевод":"Исправь текст").font(.system(size:30,weight:.semibold)).tracking(-0.7)
+                Text(lesson.finished ? "Получилось":!lesson.visible ? "1. Вызови Wing":lesson.selection==2 ? "3. Подтверди выбор":"2. Выбери команду").font(.system(size:30,weight:.semibold)).tracking(-0.7)
                 Text(explanation).font(.system(size:17,weight:.medium)).lineSpacing(3)
                     .foregroundStyle(.white.opacity(0.65)).fixedSize(horizontal:false,vertical:true).padding(.top,9)
-                TextField("ghbdtn",text:$lesson.sample)
-                    .textFieldStyle(.plain).disabled(lesson.visible || lesson.finished || lesson.translating)
+                HStack {
+                    Text(lesson.sample).foregroundStyle(.white.opacity(lesson.finished ? 1:0.45)).accessibilityLabel("Учебный текст "+lesson.sample)
+                    Spacer()
+                    if lesson.finished {Image(systemName:"checkmark.circle.fill").foregroundStyle(Color(red:0.61,green:0.86,blue:1))}
+                }
+                    .frame(maxWidth:.infinity,alignment:.leading)
                     .font(.system(size:19,weight:.medium,design:.monospaced))
                     .padding(9).background(.white.opacity(0.09),in:RoundedRectangle(cornerRadius:9)).padding(.top,12)
                 VStack(alignment:.leading,spacing:9){
@@ -183,21 +194,24 @@ struct LessonView:View {
                         Label(lesson.first ? "Ещё одно нажатие":lesson.result,systemImage:lesson.first ? "circle.dotted":lesson.finished ? "checkmark.circle.fill":"arrow.counterclockwise")
                             .font(.system(size:13,weight:.medium)).foregroundStyle(.white.opacity(0.8))
                     }
-                }.frame(height:150,alignment:.leading)
+                }.frame(height:150,alignment:lesson.visible ? .center:.topLeading)
                 Spacer()
                 HStack(spacing:17){
                     Button(action:advance){
-                        Label(lesson.finished ? (lesson.translating ? "Завершить":"Попробовать меню"):lesson.visible ? "Отменить":"Открыть меню",systemImage:lesson.visible ? "xmark":"arrow.right")
+                        Label(lesson.finished ? (next == nil ? "Готово":"Дальше"):lesson.visible ? "Отменить":"Открыть меню",systemImage:lesson.visible ? "xmark":"arrow.right")
                             .font(.system(size:14,weight:.semibold)).foregroundStyle(.black)
                             .padding(.horizontal,18).frame(height:38).background(.white,in:RoundedRectangle(cornerRadius:10))
                     }.buttonStyle(.plain)
-                    if !lesson.finished || !lesson.translating {Button("Пропустить"){done()}.buttonStyle(.plain).foregroundStyle(.secondary)}
+                    if !lesson.finished {Button(next == nil ? "Выйти":"Пропустить"){(next ?? done)()}.buttonStyle(.plain).foregroundStyle(.secondary)}
+
                 }
             }.frame(width:305,alignment:.leading).padding(.leading,40).padding(.top,49).padding(.bottom,37)
-            DeviceView(model:lesson,stage:lesson.visible ? (lesson.selection == (lesson.translating ? 2:0) ? 3:1):0,hero:true)
+            DeviceView(model:lesson,stage:lesson.finished ? 4:lesson.visible ? (lesson.selection==2 ? 3:1):0,hero:true)
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
         }.frame(width:750,height:518).background(Color(red:0.032,green:0.036,blue:0.043))
         .environment(\.colorScheme,.dark)
-        .onAppear{lesson.reset()}
+        .onReceive(NotificationCenter.default.publisher(for:Notification.Name("WingExitTraining"))){_ in (next ?? done)()}
+        .onAppear{lesson.reset();lesson.practicing=true}
+        .onDisappear{lesson.practicing=false;lesson.reset()}
     }
 }

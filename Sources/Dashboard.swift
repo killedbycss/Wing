@@ -2,7 +2,6 @@ import SwiftUI
 
 struct Dashboard:View {
     @ObservedObject var memory:Memory
-    let open:(Bool)->Void
     @AppStorage("intro07") var ready=false
     @AppStorage("windowStyle") var windowStyle=0
     @AppStorage("dockIcon") var dockIcon=0
@@ -10,6 +9,7 @@ struct Dashboard:View {
     @State var autoIcon=Paint.autoIcon
     var theme:Int {dockIcon==0 ? autoIcon:dockIcon-1}
     @AppStorage("haptic") var haptic=true
+    @AppStorage("offerZoom") var offerZoom=true
     @AppStorage("offerShelf") var offerShelf=false
     @AppStorage("capture") var capture=false
     @AppStorage("persist") var persist=false
@@ -17,6 +17,7 @@ struct Dashboard:View {
     @AppStorage("deletions") var deletions=false
     @AppStorage("reverse") var reverse=true
     @AppStorage("qr") var qr=false
+    @State var training=false
     @State var tab=0
     @State var query=""
     @State var clearing=false
@@ -27,9 +28,9 @@ struct Dashboard:View {
     let icons=["hand.draw","doc.on.clipboard","paintpalette","lock.shield","slider.horizontal.3"]
     var body:some View {
         Group {
-            if ready { settings } else { intro }
+            if training {LessonView(lesson:memory.lesson,done:{training=false})} else if ready { settings } else { intro }
         }.frame(width:750,height:518)
-            .onReceive(NotificationCenter.default.publisher(for:Notification.Name("WingAccess"))){_ in ready=true;tab=3;trusted=AXIsProcessTrusted()}
+            .onReceive(NotificationCenter.default.publisher(for:Notification.Name("WingAccess"))){_ in ready=true;training=false;tab=3;trusted=AXIsProcessTrusted()}
             .onChange(of:tab){memory.lesson.resetKey();prefs.set($0,forKey:"activeTab")}
             .onAppear{prefs.set(0,forKey:"activeTab")}
             .background(Color(nsColor:.windowBackgroundColor))
@@ -70,7 +71,7 @@ struct Dashboard:View {
         Text(s).font(.system(size:14)).foregroundStyle(.secondary).lineSpacing(4).fixedSize(horizontal:false,vertical:true)
     }
     var intro:some View {
-        LessonView(lesson:memory.lesson){ready=true;tab=AXIsProcessTrusted() ? 0:3;memory.lesson.reset()}
+        Welcome(lesson:memory.lesson){ready=true;tab=AXIsProcessTrusted() ? 0:3;memory.lesson.reset()}
     }
     var settings:some View {
         VStack(spacing:0) {
@@ -88,14 +89,10 @@ struct Dashboard:View {
             HStack(spacing:32){
                 switch tab {
                 case 0:
-                    GesturePage(lesson:memory.lesson,haptic:$haptic,demo:{open(true)},result:memory.practice)
+                    GesturePage(lesson:memory.lesson,haptic:$haptic,demo:{training=true})
                 case 1:history
                 case 2:
-                    VStack{
-                        Porthole(theme:theme).id(theme).frame(width:222,height:222)
-                        Text(Paint.names[theme]).foregroundStyle(.secondary)
-                    }.frame(width:284)
-                    VStack(alignment:.leading,spacing:14){
+                    VStack(spacing:16){
                         Text("Оформление окна").font(.headline)
                         Picker("Окно",selection:$windowStyle){
                             Text("Как в macOS").tag(0);Text("Светлое").tag(1);Text("Тёмное").tag(2)
@@ -103,11 +100,10 @@ struct Dashboard:View {
                         Divider()
                         Text("Значок в Dock").font(.headline)
                         picker
-                        Text("«Авто» следует за стилем значков macOS независимо от цвета окна.").foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        Text("«Авто» подбирает значок под стиль macOS.").foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                         Divider()
-                        Toggle("Новогодний режим · снег в меню",isOn:$snow).toggleStyle(.switch).controlSize(.small)
-                        Button("Повторить знакомство"){ready=false}
-                    }
+                        Toggle("Снег в панели настроек",isOn:$snow).toggleStyle(.switch).controlSize(.small)
+                    }.frame(width:390).multilineTextAlignment(.center)
                 case 4:ActionPage()
                 default:access
                 }
@@ -130,7 +126,7 @@ struct Dashboard:View {
                         LazyVStack(spacing:0){
                             ForEach(filtered){c in
                                 HStack{
-                                    Image(systemName:c.deleted ? "delete.left":c.url==nil ? "text.alignleft":"link").foregroundStyle(tint).frame(width:22)
+                                    Image(systemName:c.deleted ? "delete.left":ClipboardKind.icon(c.text)).foregroundStyle(tint).frame(width:22)
                                     VStack(alignment:.leading){
                                         Text(c.title).lineLimit(1)
                                         if memory.pins.contains(c.text){Text("Закреплено").font(.caption)}else{Text(c.date,style:.time).font(.caption).foregroundStyle(.secondary)}
@@ -149,18 +145,19 @@ struct Dashboard:View {
                 HStack {Button("Добавить копию"){memory.read()};Spacer();Button("Очистить"){clearing=true}.disabled(memory.items.isEmpty)}
             }.padding(12).background(.background,in:RoundedRectangle(cornerRadius:16)).frame(width:380)
                 .confirmationDialog("Забыть всю историю Wing?",isPresented:$clearing){Button("Забыть всё",role:.destructive){memory.items=[];memory.save();memory.message=""}}
-            VStack(alignment:.leading,spacing:15){
-                
+            VStack(alignment:.leading,spacing:13){
                 title("Буфер")
                 if memory.locked {Button("Разблокировать архив…"){memory.unlock()}}
                 Toggle("Запоминать копии",isOn:$capture).toggleStyle(.switch)
                 Toggle("Подсказка после копирования",isOn:$offerShelf).toggleStyle(.switch)
-                note("В меню Wing нажми Tab для поиска. До 40 записей. Хранение — в «Доступе».")
-                Button("Вызвать Wing"){open(false)}.controlSize(.large)
-                note("↑ ↓  выбор    →  выполнить\n←  отмена    ↩  выполнить    esc  выход")
+                Toggle("Предлагать вход в Zoom",isOn:$offerZoom).toggleStyle(.switch)
+                    .help("Для ссылок macOS. Для приглашений обычным текстом включи подсказку после копирования или вызови Wing вручную.")
+                note("В крыле нажми Tab и начни вводить текст для поиска.")
+                Divider()
+                Button("Открыть буфер"){Flyout.history(memory,Focus())}.controlSize(.large)
 
                 HStack{Button("Экспорт…"){memory.backup(false)};Button("Импорт…"){memory.backup(true)}}
-                Text(memory.message).font(.caption).foregroundStyle(tint)
+                if !memory.message.isEmpty {Text(memory.message).font(.caption).foregroundStyle(.secondary)}
             }.frame(maxWidth:.infinity,alignment:.leading)
         }
     }
@@ -180,7 +177,7 @@ struct Dashboard:View {
                         }
                         Button("Показать Wing"){NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])}
                     }
-                    Text("После обновления удали старую запись Wing в списке доступа и добавь файл из Finder, если переключатель уже включён.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    Text("Если доступ уже включён, удали старую запись Wing и добавь установленную копию заново.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
                 HStack {
                     Button("Проверить доступ"){trusted=AXIsProcessTrusted();tested=true}
@@ -188,7 +185,7 @@ struct Dashboard:View {
                 }
                 if tested {Text(trusted ? "macOS подтвердила доступ":"macOS не подтвердила доступ").font(.caption)}
                 Divider()
-                note("Без разрешения выдели текст в редакторе и выбери «Службы» → «Wing» в меню приложения.")
+                note("Без доступа выдели текст и выбери «Службы» → «Wing» в меню редактора.")
             }.frame(width:315,alignment:.leading)
             Divider()
             VStack(alignment:.leading,spacing:14){
@@ -196,8 +193,8 @@ struct Dashboard:View {
                 Toggle("Перевод при смене раскладки",isOn:$offer).disabled(!trusted && !offer)
                 note("Предлагать перевод выделения или строки перед курсором.")
                 Toggle("Хранить после выхода",isOn:$persist).disabled(memory.locked).onChange(of:persist){_ in memory.save()}
-                note("История зашифрована на Mac. Выключение удаляет архив.")
-                Toggle("Удалённое в TextEdit",isOn:$deletions).disabled(!trusted && !deletions).onChange(of:deletions){v in if !v {memory.items.removeAll{$0.deleted}}}
+                note("До 40 записей в зашифрованном архиве. Выключение удаляет архив.")
+                Toggle("Удалённое в TextEdit",isOn:$deletions).disabled(!trusted && !deletions).onChange(of:deletions){v in if !v {memory.removal=nil;memory.watcher=DeletionWatch()}}
                 note("Удерживай выделение секунду перед удалением. Wing сохранит его на 10 минут.")
             }.frame(maxWidth:.infinity,alignment:.leading)
         }.font(.system(size:13))

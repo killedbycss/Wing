@@ -15,9 +15,12 @@ extension Quick {
 struct FieldPreview:View {
     let field:Focus
     let value:String
+    let correctionMemory:Memory?
     func apply(){
         Flyout.active?.dismiss()
-        field.replaceTranslation(value)
+        if let correctionMemory,let text=field.clip?.text {
+            field.correct(text,correctionMemory,prepared:value)
+        } else {field.replaceTranslation(value)}
     }
     var body:some View {
         VStack(alignment:.leading,spacing:12){

@@ -10,7 +10,6 @@ let worker = DispatchQueue(label:"wing.history",qos:.utility)
 final class Memory:ObservableObject {
     @Published var items = [Clip]()
     @Published var message = ""
-    @Published var practice = ""
     @Published var pins=[String]()
     private var key:SymmetricKey?
     @Published private(set) var locked=false
@@ -31,8 +30,34 @@ final class Memory:ObservableObject {
     }
     let shortcut = "Wing"
     let lesson=Lesson()
+    private var copiedAt = -100.0
+    var recentCopy:Bool {change != NSPasteboard.general.changeCount || ProcessInfo.processInfo.systemUptime-copiedAt<30}
     var change = NSPasteboard.general.changeCount
     var watcher = DeletionWatch()
+    // The fragment belongs only to the TextEdit field that lost it.
+    // It never enters the clipboard history, export, or archive.
+    struct Removal {
+        let field:AXUIElement
+        let location:Int
+        let count:Int
+        let text:String
+        let deadline:TimeInterval
+        func matches(_ focus:Focus,at now:TimeInterval)->Bool {
+            guard now<deadline,focus.canWrite,let element=focus.element,
+                  CFEqual(field,element),focus.target.length==0,
+                  focus.target.location==location else{return false}
+            return true
+        }
+    }
+    var removal:Removal?
+    func removedText(in focus:Focus)->Removal? {
+        guard prefs.bool(forKey:"deletions"),let removal,
+              removal.matches(focus,at:ProcessInfo.processInfo.systemUptime) else{return nil}
+        var length:CFTypeRef?
+        guard AXUIElementCopyAttributeValue(removal.field,kAXNumberOfCharactersAttribute as CFString,&length) == .success,
+              length as? Int == removal.count else{return nil}
+        return removal
+    }
     var timer: Timer?
     func unlock(){
         interactive=true
@@ -76,23 +101,49 @@ final class Memory:ObservableObject {
     func poll() {
         let pb = NSPasteboard.general
         if change != pb.changeCount {
+            copiedAt=ProcessInfo.processInfo.systemUptime
             change = pb.changeCount
-            if prefs.bool(forKey:"capture") { read() }
-            if prefs.bool(forKey:"offerShelf"),Flyout.active==nil,
-               (NSApp.delegate as? Wing)?.panel?.isVisible != true,
-               NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.Passwords",current() != nil {
-                LanguageTool.suggest("Открыть буфер","doc.on.clipboard",NSEvent.mouseLocation){[weak self] in
-                    guard let self else{return}
-                    let focus=Focus.read(beforeCaret:true)
-                    Flyout.history(self,focus)
-                }
-            }
+            LanguageTool.prompt?.orderOut(nil)
+            handleCopy(pb)
         }
         if prefs.bool(forKey:"deletions") {
-            if let text = watcher.sample() {add(Clip(text:text,deleted:true))}
-            let remaining = items.filter{!$0.deleted || $0.date.timeIntervalSinceNow > -600}
-            if remaining.count != items.count {items=remaining}
-        } else {watcher = DeletionWatch()}
+            let pending=watcher.pending
+            let now=ProcessInfo.processInfo.systemUptime
+            if let text=watcher.sample(),let (field,selection,count,_)=pending {
+                removal=Removal(field:field,location:selection.location,count:count-selection.length,text:text,deadline:now+600)
+            } else if let removal,now>=removal.deadline {self.removal=nil}
+        } else if removal != nil || watcher.pending != nil {removal=nil;watcher=DeletionWatch()}
+    }
+    // Automatic URL suggestions need only the system URL representation.
+    // Plain text stays opt-in for background inspection.
+    private func handleCopy(_ pb:NSPasteboard) {
+        let capture=prefs.bool(forKey:"capture")
+        let offer=prefs.bool(forKey:"offerShelf")
+        let zoom=prefs.bool(forKey:"offerZoom")
+        guard capture || offer || zoom,Self.readable(pb),
+              NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.Passwords" else{return}
+        let plain=(capture || offer) ? Self.clip(from:pb):nil
+        if capture,let plain {add(plain)}
+        guard Flyout.active==nil,let app=NSApp.delegate as? Wing,
+              app.panel?.isVisible != true,!app.studying else{return}
+        let generation=change
+        let link=zoom ? (plain?.zoomInvite ?? Self.urlInvite(from:pb)):nil
+        if let link,let url=link.url,let action=Wheel.application(link,url) {
+            LanguageTool.suggest(action.title,"video.fill",NSEvent.mouseLocation){
+                guard pb.changeCount==generation else{return}
+                action.run()
+            }
+        } else if offer,plain != nil {
+            LanguageTool.suggest("Открыть буфер","doc.on.clipboard",NSEvent.mouseLocation){[weak self] in
+                guard let self,pb.changeCount==generation else{return}
+                Flyout.history(self,Focus.read(beforeCaret:true))
+            }
+        }
+    }
+    static func urlInvite(from pb:NSPasteboard)->Clip? {
+        guard readable(pb),pb.types?.contains(.URL)==true,
+              let s=pb.string(forType:.URL),valid(s) else{return nil}
+        return Clip(text:s).zoomInvite
     }
     static func readable(_ pb:NSPasteboard)->Bool {
         !(pb.types ?? []).contains(where: {
@@ -100,12 +151,17 @@ final class Memory:ObservableObject {
             return ["concealed","transient","autogenerated","1password","password-manager"].contains(where:s.contains)
         })
     }
-    func current()->Clip? {
-        let pb=NSPasteboard.general
-        guard Self.readable(pb),let s = pb.string(forType:.string),valid(s) else {
+    func current()->Clip? {Self.clip(from:.general)}
+    static func clip(from pb:NSPasteboard)->Clip? {
+        guard Self.readable(pb),let s = pb.string(forType:.string) ?? pb.string(forType:.URL),valid(s) else {
             return nil
         }
-        return Clip(text:s)
+        let clip=Clip(text:s)
+        if clip.webLink==nil,let url=pb.string(forType:.URL),valid(url) {
+            let link=Clip(text:url)
+            if link.url != nil {return link}
+        }
+        return clip
     }
     func read() {
         guard let clip=current() else {message="Нужен текст или ссылка до 32 КБ.";return}
@@ -167,6 +223,8 @@ struct DeletionWatch {
         AXUIElementSetMessagingTimeout(el,0.03)
         var range = CFRange()
         guard value(el,kAXRoleAttribute) as? String == kAXTextAreaRole,
+              value(el,kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole,
+              value(el,"AXProtectedContent") as? Bool != true,
               let n = value(el,kAXNumberOfCharactersAttribute) as? Int,
               let r = value(el,kAXSelectedTextRangeAttribute), CFGetTypeID(r)==AXValueGetTypeID(),
               AXValueGetValue(r as! AXValue,.cfRange,&range) else {return nil}

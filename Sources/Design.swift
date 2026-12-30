@@ -2,7 +2,11 @@ import SwiftUI
 
 enum Paint {
     static let names = ["День","Ночь","Новый год"]
-    static let windows = ["Day","Night","Winter"].map{NSImage(contentsOf:Bundle.main.url(forResource:$0,withExtension:"icns")!)!}
+    static let windows = ["Day","Night","Winter"].map { name -> NSImage in
+        if let url=Bundle.main.url(forResource:name,withExtension:"icns"),let icon=NSImage(contentsOf:url){return icon}
+        if let icon=NSImage(contentsOfFile:".build/fit/"+name+"/Wing.icns"){return icon}
+        return NSImage(contentsOfFile:"Assets/"+name+".png") ?? NSImage(size:NSSize(width:48,height:48))
+    }
     static func icon(_ pref:String?)->Int {
         let value=(pref ?? "").lowercased()
         return value.contains("dark") ? 1:0
@@ -12,22 +16,14 @@ enum Paint {
 struct Porthole:View {
     let theme:Int
     var body:some View {
-        Image(nsImage:Paint.windows[theme]).resizable().interpolation(.high).scaledToFit().scaleEffect(1.13)
-    }
-}
-struct KeyCap:View {
-    let name:String
-    var body:some View {
-        Text(name).font(.system(size:14,weight:.medium))
-            .padding(.horizontal,13).frame(height:32)
-            .background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:8))
-            .overlay(RoundedRectangle(cornerRadius:8).stroke(.secondary.opacity(0.15)))
+        Image(nsImage:Paint.windows[theme]).resizable().interpolation(.high).scaledToFit().scaleEffect(1.22).clipShape(RoundedRectangle(cornerRadius:11,style:.continuous))
     }
 }
 struct Snow:View {
+    @Environment(\.controlActiveState) var activeState
     @Environment(\.accessibilityReduceMotion) var still
     var body:some View {
-        TimelineView(.animation(minimumInterval:1/24,paused:still)){ clock in
+        TimelineView(.animation(minimumInterval:1/24,paused:still || activeState == .inactive)){ clock in
             Canvas { ctx,size in
                 let t=still ? 0:clock.date.timeIntervalSinceReferenceDate
                 for i in 0..<34 {
@@ -53,7 +49,6 @@ struct GesturePage:View {
     @AppStorage("sensitivity") var sensitivity=24.0
     @Binding var haptic:Bool
     var demo:()->Void
-    var result:String
     var body:some View {
         HStack(spacing:0){
             VStack(alignment:.leading,spacing:10){
@@ -71,19 +66,19 @@ struct GesturePage:View {
                 }
                 if trigger==0 {
                     Toggle("Исправлять сразу",isOn:Binding(get:{!disableQuick},set:{disableQuick = !$0}))
-                        .help("При явной ошибке ⌘⌘ исправит последнее слово без меню")
+                        .help("При явной ошибке ⌘⌘ исправит набранную фразу без меню")
                 }
                 Divider()
-                Text("Скролл · порог "+String(Int(sensitivity)))
+                Text("Порог прокрутки · "+String(Int(sensitivity)))
                 Slider(value:$sensitivity,in:10...60,step:2)
-                Toggle("Обратить направление",isOn:$reverse)
+                Toggle("Обратная прокрутка",isOn:$reverse)
                 Toggle("Тактильный отклик",isOn:$haptic)
                 Button("Тренировка",action:demo)
             }.padding(26).frame(width:280)
             VStack(spacing:17){
                 Picker("",selection:$external){Text("MacBook").tag(false);Text("Magic Trackpad").tag(true)}.labelsHidden().pickerStyle(.segmented).frame(width:240)
                 DeviceView(model:lesson,stage:1,hero:false).frame(width:304,height:284)
-                Text(result.isEmpty ? "↑ ↓   Выбор       →   Выполнить       ←   Отмена":result).foregroundStyle(.secondary)
+                Text("↑ ↓   Выбор       →   Выполнить       ←   Отмена").foregroundStyle(.secondary)
             }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color.primary.opacity(0.035))
         }
     }

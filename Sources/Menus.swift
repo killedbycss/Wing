@@ -2,9 +2,9 @@ import AppKit
 
 extension Wing {
     enum Command:Int,CaseIterable {
-        case translate,correct,clipboard,pin,open,browser,clean,qr,layout,passwords,sampler,downloads,translateAll,correctAll,replaceAll
+        case translate,correct,clipboard,pin,open,browser,clean,qr,layout,sampler,downloads,translateAll,correctAll,replaceAll
         var title:String {
-            ["Перевести","Исправить раскладку","Буфер…","Закрепить или открепить","Открыть в приложении","Открыть в браузере","Убрать метки из ссылки","Скопировать QR-код","Сменить язык ввода","Пароли…","Пипетка","Загрузки","Перевести всё поле…","Исправить раскладку во всём поле","Заменить всё поле из буфера…"][rawValue]
+            ["Перевести","Исправить раскладку","Буфер…","Закрепить или открепить","Открыть в приложении","Открыть в браузере","Убрать метки из ссылки","QR-код…","Сменить язык ввода","Пипетка","Загрузки","Перевести всё поле…","Исправить раскладку во всём поле","Заменить всё поле из буфера…"][rawValue]
         }
     }
     func installMenus(){
@@ -66,10 +66,6 @@ extension Wing {
     }
     func performCommand(_ c:Command){
         switch c {
-        case .passwords:
-            let field=Focus.read()
-            if field.secure {field.showPasswordMenu()} else {LanguageTool.passwords()}
-            return
         case .layout:InputLanguage.select(InputLanguage.next);return
         case .sampler:Quick.color(memory);return
         case .downloads:NSWorkspace.shared.open(FileManager.default.urls(for:.downloadsDirectory,in:.userDomainMask)[0]);return
@@ -84,26 +80,28 @@ extension Wing {
             if c == .translateAll {LanguageTool.run(text,memory,focus:field);return}
             let value=c == .correctAll ? Quick.fullLayout(text):memory.current()?.text
             guard let value,value != text else{Quick.feedback("Нет текста для замены");return}
-            Flyout.show(FieldPreview(field:field,value:value),height:255,at:field.anchor)
+            Flyout.show(FieldPreview(field:field,value:value,correctionMemory:c == .correctAll ? memory:nil),height:255,at:field.anchor)
             return
         }
         let focus=Focus.read(beforeCaret:true)
         if focus.secure {Quick.feedback("Защищённое поле");return}
         if c == .clipboard {Flyout.history(memory,focus);return}
+        if [.open,.browser,.clean,.qr].contains(c) {
+            guard let link=focus.clip?.webLink ?? memory.current()?.webLink else{Quick.feedback("Нужна ссылка");return}
+            switch c {
+            case .open,.browser:LinkOpener.system.open(link,browserOnly:c == .browser)
+            case .clean:if let value=link.clean {memory.copy(value)} else {Quick.feedback("Нет меток для удаления")}
+            case .qr:QRCard.show(link.text)
+            default:break
+            }
+            return
+        }
         guard !focus.unknown else {showAccess();return}
         guard let clip=focus.clip ?? (focus.editing ? nil:memory.current()) else{Quick.feedback("Сначала выдели текст");return}
         switch c {
         case .translate:LanguageTool.run(clip.text,memory,focus:focus)
         case .correct:focus.correct(clip.text,memory)
         case .pin:memory.togglePin(clip.text)
-        case .open:
-            if let url=clip.url,let action=Wheel.application(clip,url){action.run()} else {Quick.feedback("Нет приложения для ссылки")}
-        case .browser:if let url=clip.url {Wheel.browser(url)} else {Quick.feedback("Нужна ссылка")}
-        case .clean:if let value=clip.clean {memory.copy(value)} else {Quick.feedback("Нет меток для удаления")}
-        case .qr:
-            guard clip.url != nil,let image=Quick.code(clip.text) else{Quick.feedback("Нужна короткая ссылка");return}
-            let pb=NSPasteboard.general;pb.clearContents()
-            Quick.feedback(pb.writeObjects([image]) ? "QR-код скопирован":"Буфер недоступен")
         default:break
         }
     }
@@ -128,7 +126,7 @@ final class InputProbe {
         window.title="Проверка ввода";window.isReleasedWhenClosed=false
         window.center()
         let label=NSTextField(wrappingLabelWithString:"Нажми ⌘ дважды для исправления. Для перевода введи фразу и вызови Wing.")
-        let note=NSTextField(wrappingLabelWithString:"В пустом защищённом поле вызови Wing. Вводить настоящий пароль не нужно.")
+        let note=NSTextField(wrappingLabelWithString:"В защищённом поле Wing не открывается. Оставь это поле пустым.")
         secret.placeholderString="Защищённое поле"
         for (view,y) in [(label,174),(text,132),(note,65),(secret,23)] {
             view.frame=NSRect(x:24,y:y,width:392,height:view===label || view===note ? 42:30)

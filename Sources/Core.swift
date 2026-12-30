@@ -6,34 +6,17 @@ struct Clip: Codable, Identifiable, Equatable {
     var text: String
     var date = Date()
     var deleted = false
-    var url: URL? {
-        guard !text.contains(where: { $0.isWhitespace }),
-              let u = URL(string:text), ["https","http"].contains(u.scheme?.lowercased()),
-              u.user == nil, u.password == nil, let host = u.host, !host.isEmpty else { return nil }
-        return u
-    }
-    var route: (String,URL)? {
-        guard let u = url, u.scheme == "https", u.port == nil, let host = u.host?.lowercased() else { return nil }
-        let path = u.pathComponents
-        if (host == "zoom.us" || host.hasSuffix(".zoom.us")), path.count == 3,
-           path[1] == "j", path[2].range(of:"^[0-9]{9,11}$",options:.regularExpression) != nil {
-            var dest = URLComponents(string:"zoommtg://zoom.us/join")!
-            var items = [URLQueryItem(name:"confno",value:path[2])]
-            if let pwd = URLComponents(url:u,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name=="pwd"}) { items.append(pwd) }
-            dest.queryItems = items
-            if let target = dest.url { return ("Zoom",target) }
-        }
-        if host == "t.me", path.count == 2, path[1].range(of:"^[A-Za-z][A-Za-z0-9_]{4,31}$",options:.regularExpression) != nil,
-           let dest = URL(string:"tg://resolve?domain="+path[1]) { return ("Telegram",dest) }
-        if ["figma.com","www.figma.com"].contains(host), path.count >= 3, ["design","file","proto","board"].contains(path[1]),
-           var dest = URLComponents(url:u,resolvingAgainstBaseURL:false) {
-            dest.scheme = "figma"
-            if let target = dest.url { return ("Figma",target) }
-        }
-        return nil
-    }
     var title: String {
-        if let u = url { return (route?.0 ?? u.host ?? "Ссылка") + String(u.path.prefix(40)) }
+        if let invite=zoomInvite {
+            if let id=invite.zoomID {return "Zoom · Встреча "+id}
+            return "Zoom · Личная комната"
+        }
+        if let link=webLink,let u=link.url {
+            if let name=link.meeting {return name+" · Встреча"}
+            if link.route?.0=="Telegram" {return "Telegram · "+(u.path.hasPrefix("/+") || u.path.hasPrefix("/joinchat/") ? "Приглашение":String(u.path.dropFirst().prefix(38)))}
+            if link.route?.0=="Figma" {return "Figma · "+(u.pathComponents.count>3 ? u.lastPathComponent:"Файл")}
+            return (u.host ?? "Ссылка")+String(u.path.prefix(40))
+        }
         return text.prefix(65).split(whereSeparator:{$0.isWhitespace}).joined(separator:" ")
     }
     var clean: String? {
@@ -61,7 +44,9 @@ func insert(_ item:Clip, into list:inout [Clip]) {
 func archive(_ url:URL, data:Data,key:SymmetricKey) throws {
     let clips = try JSONDecoder().decode([Clip].self,from:data)
     var result = [Clip]()
-    for c in clips.reversed() where !c.deleted && c.url?.query == nil && c.url?.fragment == nil && c.route == nil {
+    for c in clips.reversed() where !c.deleted {
+        if let link=c.webLink, let url=link.url,
+           url.query != nil || url.fragment != nil || link.route != nil || link.meeting != nil {continue}
         insert(c,into:&result)
     }
     let fm = FileManager.default

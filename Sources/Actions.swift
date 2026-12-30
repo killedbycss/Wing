@@ -19,6 +19,13 @@ enum DataAction {
         if s.range(of:#"(?i)(улица|ул\.|проспект|переулок|шоссе|набережная)\s+.+\d"#,options:.regularExpression) != nil {return .map(s)}
         return nil
     }
+    var symbol:String {
+        switch self {
+        case .mail:return "envelope"
+        case .map:return "map"
+        case .event:return "calendar"
+        }
+    }
     var title:String {
         switch self {
         case .mail:return "Написать письмо…"

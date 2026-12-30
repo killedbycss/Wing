@@ -5,12 +5,17 @@ import UniformTypeIdentifiers
 enum ClipboardKind {
     static let detector=try? NSDataDetector(types:NSTextCheckingResult.CheckingType.date.rawValue | NSTextCheckingResult.CheckingType.link.rawValue)
     static func icon(_ text:String)->String {
-        if Clip(text:text).route?.0=="Figma" {return "square.on.square"}
-        if Clip(text:text).url != nil {return "link"}
+        if let link=Clip(text:text).webLink {
+            if link.meeting != nil {return "video.fill"}
+            if link.route?.0=="Telegram" {return "paperplane.fill"}
+            if link.route?.0=="Figma" {return "square.on.square"}
+            return "link"
+        }
         let range=NSRange(location:0,length:text.utf16.count)
         guard range.length<=160 else{return "text.alignleft"}
         if text.range(of:"^(?:[01]?[0-9]|2[0-3]):[0-5][0-9]$",options:.regularExpression) != nil {return "clock"}
         if text.range(of:"^[^@\\s]+@[^@\\s]+[.][^@\\s]+$",options:.regularExpression) != nil {return "envelope"}
+        if let data=DataAction.detect(text){return data.symbol}
         guard let match=detector?.firstMatch(in:text,range:range),match.range==range else{return "text.alignleft"}
         if match.resultType == .date {return "calendar"}
         return match.url?.scheme=="mailto" ? "envelope":"link"
@@ -176,7 +181,7 @@ struct Shelf:View {
                 if index==i {Capsule().fill(.white).matchedGeometryEffect(id:"selection",in:marker)}
             }
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).id(i) 
+        }.buttonStyle(.plain).id(i)
         .onContinuousHover {phase in
             guard case .active=phase else{return}
             let point=NSEvent.mouseLocation
@@ -186,7 +191,14 @@ struct Shelf:View {
         }
         .help(String(value.prefix(600)))
         .contextMenu {
-            if let action=DataAction.detect(value) {
+            if let link=Clip(text:value).webLink,let url=link.url {
+                if let open=Wheel.application(link,url) {
+                    Button(open.title){Flyout.active?.dismiss();open.run()}
+                }
+                Button("В браузере"){Flyout.active?.dismiss();Wheel.browser(url)}
+                if let clean=link.clean {Button("Скопировать без меток"){Flyout.active?.dismiss();memory.copy(clean)}}
+                if link.text.utf8.count<1900 {Button("QR-код…"){Flyout.active?.dismiss();QRCard.show(link.text)}}
+            } else if let action=DataAction.detect(value) {
                 Button(action.title){Flyout.active?.dismiss();action.open()}
             }
             Button(memory.pins.contains(value) ? "Открепить":"Закрепить"){memory.togglePin(value)}
@@ -232,9 +244,10 @@ struct Shelf:View {
             HStack {
                 Text("↑ ↓   Выбор").foregroundStyle(.secondary)
                 Spacer()
-                Text(focus.canWrite ? (focus.range.length>0 && !focus.inferred ? "→ / ↩  Заменить выделение":"→ / ↩  Вставить"):"→ / ↩  Скопировать")
+                Label(focus.canWrite ? (focus.target.length>0 ? "Заменить выделение":"Вставить"):"Скопировать",systemImage:"arrow.right").accessibilityHint("Свайп вправо или Return")
             }.font(.caption).padding(.horizontal,5)
         }.padding(14).onAppear {
+            pointer=NSEvent.mouseLocation
             searching=true
             Flyout.active?.confirm={
                 if matches.indices.contains(index){choose(matches[index])}

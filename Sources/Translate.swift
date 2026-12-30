@@ -12,13 +12,7 @@ enum LanguageTool {
         guard !focus.secure else{return}
         Flyout.show(TranslationCard(source:text,memory:memory,focus:focus),height:286,at:focus.anchor)
     }
-    static func passwords() {
-        if let url=NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.apple.Passwords") {
-            NSWorkspace.shared.openApplication(at:url,configuration:.init()){_,err in
-                if err != nil {DispatchQueue.main.async{Quick.feedback("Не удалось открыть «Пароли»")}}
-            }
-        } else if let u=URL(string:"x-apple.systempreferences:com.apple.Passwords") {NSWorkspace.shared.open(u)}
-    }
+
 }
 struct TranslationCard:View {
     let source:String
@@ -100,6 +94,7 @@ struct Focus {
     var inferred=false
     var caret:CFRange?
     var whole=false
+    var typedPrefix:String?
     weak var local:NSTextView?
     static func fromValue(_ value:String,_ r:CFRange,whole:Bool=false)->Focus {
         let ns=value as NSString
@@ -109,12 +104,12 @@ struct Focus {
             return Focus(editing:true,clip:Clip(text:value),range:CFRange(location:0,length:ns.length),caret:r,whole:true)
         }
         let selected=r.length>0
-        let start=selected ? r.location:max(0,r.location-1200)
+        let start=selected ? r.location:max(0,r.location-32768)
         let fragment=ns.substring(with:NSRange(location:start,length:r.location+r.length-start))
-        let text=selected ? fragment:LanguageTool.pieces(fragment)[2]
+        let text=selected ? fragment:LanguageTool.pieces(String(fragment.suffix(1200)))[2]
         guard valid(text) else{return Focus(editing:true,unknown:selected,range:r)}
         let match=(fragment as NSString).range(of:text,options:.backwards)
-        return Focus(editing:true,clip:Clip(text:text),range:CFRange(location:start+match.location,length:match.length),inferred:!selected,caret:r)
+        return Focus(editing:true,clip:Clip(text:text),range:CFRange(location:start+match.location,length:match.length),inferred:!selected,caret:r,typedPrefix:!selected && start==0 && valid(fragment) ? fragment:nil)
     }
     static func word(_ text:String)->String { LanguageTool.pieces(text)[2].split(whereSeparator:{$0.isWhitespace}).last.map(String.init) ?? "" }
     static func mayNeedAccessibility(_ role:String?)->Bool {
@@ -255,7 +250,7 @@ struct Focus {
         guard r.length>=0,r.location<=Int.max-r.length else{return unavailable}
         let original=r
         let selected=r.length>0
-        if !selected {r.length=min(r.location,1200);r.location-=r.length}
+        if !selected {r.length=min(r.location,32768);r.location-=r.length}
         let empty=Focus(editing:true,element:el,range:CFRange(location:r.location+r.length,length:0))
         guard r.length>0 else{return empty}
         guard r.length<=32768 else{return Focus(editing:true,unknown:true)}
@@ -274,12 +269,11 @@ struct Focus {
             source=value.substring(with:NSRange(location:r.location,length:r.length))
         }
         guard let text=source else{return Focus(editing:true,unknown:true)}
-        guard valid(text) else{return selected ? Focus(editing:true,unknown:true):empty}
-        let part=selected ? text:LanguageTool.pieces(text)[2]
-        guard valid(part) else{return empty}
+        let part=selected ? text:LanguageTool.pieces(String(text.suffix(1200)))[2]
+        guard valid(part) else{return selected ? Focus(editing:true,unknown:true):empty}
         let match=(text as NSString).range(of:part,options:.backwards)
         guard match.location != NSNotFound else{return unavailable}
-        return Focus(editing:true,clip:Clip(text:part),element:el,range:CFRange(location:r.location+match.location,length:match.length),inferred:!selected,caret:original)
+        return Focus(editing:true,clip:Clip(text:part),element:el,range:CFRange(location:r.location+match.location,length:match.length),inferred:!selected,caret:original,typedPrefix:!selected && r.location==0 && valid(text) ? text:nil)
     }
     var canWrite:Bool {editing && !secure && !unknown && (element != nil || local != nil) && (inferred || clip==nil || range.length==clip?.text.utf16.count)}
     var target:CFRange {caret ?? range}
@@ -297,20 +291,9 @@ struct Focus {
         guard whole==now.whole,canWrite,now.canWrite else{return false}
         if let local {guard local===now.local else{return false}}
         else {guard let el=element,let current=now.element,CFEqual(el,current) else{return false}}
-        return clip?.text==now.clip?.text && inferred==now.inferred &&
+        return typedPrefix==now.typedPrefix && clip?.text==now.clip?.text && inferred==now.inferred &&
             range.location==now.range.location && range.length==now.range.length &&
             target.location==now.target.location && target.length==now.target.length
-    }
-    func showPasswordMenu(){
-        let now=Focus.read()
-        guard now.secure,let el=element,let current=now.element,CFEqual(current,el) else{Quick.feedback("Поле изменилось");return}
-        var actions:CFArray?
-        if AXUIElementCopyActionNames(el,&actions) == .success,let names=actions as? [String],
-           let autofill=names.first(where:{$0.lowercased()=="axautofill" || $0.lowercased()=="axautofillpassword"}),
-           AXUIElementPerformAction(el,autofill as CFString) == .success {return}
-        guard AXUIElementPerformAction(el,kAXShowMenuAction as CFString) == .success else{
-            Quick.feedback("Поле не поддерживает автозаполнение");return
-        }
     }
     func paste(_ text:String){_ = write(text,to:target)}
     func replaceTranslation(_ text:String){_ = write(text,to:range)}
@@ -350,19 +333,21 @@ struct Focus {
         return true
     }
     func correction(_ text:String)->String {
-        Quick.layout(inferred ? Self.word(text):text)
+        if inferred {return automaticCorrection ?? Quick.layout(typedPrefix ?? text)}
+        return Quick.layout(text)
     }
-    func correct(_ text:String,_ memory:Memory) {
-        let replacement=correction(text)
+    func correct(_ text:String,_ memory:Memory,prepared:String?=nil) {
+        let replacement=prepared ?? correction(text)
         guard canWrite else{memory.copy(replacement);return}
-        var r=range
-        if inferred {
-            let n=Self.word(text).utf16.count
-            guard n>0,n<=r.length else{return}
-            r.location+=r.length-n;r.length=n
-        }
-        guard write(replacement,to:r) else{return}
-        let lang=replacement.range(of:"[а-яёА-ЯЁ]",options:.regularExpression)==nil ? "en":"ru"
+        guard replacement != (typedPrefix ?? text) else{return}
+        if inferred || whole {
+            guard directCorrection(replacement) else {
+                LanguageTool.suggest("Скопировать исправление","doc.on.doc",anchor){memory.copy(replacement)}
+                return
+            }
+        } else if !write(replacement,to:range) {return}
+        (NSApp.delegate as? Wing)?.silenceLanguageUntil=ProcessInfo.processInfo.systemUptime+0.8
+        let lang=replacement.last(where:{$0.isLetter})?.isASCII==true ? "en":"ru"
         InputLanguage.select(lang)
     }
 }
@@ -371,9 +356,9 @@ extension Wing {
         DistributedNotificationCenter.default().addObserver(self,selector:#selector(layoutChanged(_:)),name:Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),object:nil)
     }
     @objc func layoutChanged(_ note:Notification) {
-        guard prefs.bool(forKey:"offerTranslate"),AXIsProcessTrusted(),panel?.isVisible != true,Flyout.active==nil else{return}
+        guard !studying,!fnActive,ProcessInfo.processInfo.systemUptime>silenceLanguageUntil,prefs.bool(forKey:"offerTranslate"),AXIsProcessTrusted(),panel?.isVisible != true,Flyout.active==nil else{return}
         let focus=Focus.read(beforeCaret:true)
-        guard let clip=focus.clip,clip.url==nil else{return}
+        guard !focus.secure,let clip=focus.clip,clip.url==nil else{return}
         LanguageTool.offer(clip.text,memory,focus)
     }
 }

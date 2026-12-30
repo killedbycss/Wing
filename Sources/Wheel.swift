@@ -19,7 +19,6 @@ final class Wheel:NSView {
     var stroke=Stroke()
     var index:Int {root}
     var current:[Choice]{rows}
-    var demoMemory:Memory?
     var position:CGFloat=0
     var animation:Timer?
     var finishing=false
@@ -41,7 +40,8 @@ final class Wheel:NSView {
     var activity = Timer()
     override var acceptsFirstResponder:Bool {true}
     override func acceptsFirstMouse(for event:NSEvent?)->Bool {true}
-    func configure(_ memory:Memory, demo:Bool, focus:Focus, settings:@escaping ()->Void) {
+    func configure(_ memory:Memory, focus:Focus, copied:Clip?=nil, settings:@escaping ()->Void) {
+        guard !focus.secure else{return}
         func push(_ c:Choice){if rows.count<3{rows.append(c)}}
         defer {root=rows.count==3 ? 1:0;position=CGFloat(root);refresh()}
         func present(_ group:Int,_ choices:[String:Choice?]){
@@ -50,107 +50,85 @@ final class Wheel:NSView {
             if rows.isEmpty {push(Choice("настроить команды","gearshape",settings))}
             if rows.count==3 {rows.swapAt(0,1)}
         }
-        if demo {
-            demoMemory=memory
-            for (name,symbol) in [("исправить → привет","keyboard"),("перевести","character.bubble"),("закрепить","pin")] {
-                push(Choice(name,symbol){memory.practice=symbol=="keyboard" ? "ghbdtn → "+Quick.layout("ghbdtn"):"Выбрано · "+name})
-            }
-            return
-        }
         let history=Choice("Буфер","doc.on.clipboard"){Flyout.history(memory,focus)}
-        let passwords=Choice("Автозаполнение","key"){
-            guard focus.secure,focus.element != nil else{Quick.feedback("Выбери поле пароля");return}
-            focus.showPasswordMenu()
-        }
         let color=Choice("Пипетка","eyedropper"){Quick.color(memory)}
         let downloads=Choice("Загрузки","folder"){NSWorkspace.shared.open(FileManager.default.urls(for:.downloadsDirectory,in:.userDomainMask)[0])}
         let lang=InputLanguage.next
         let switcher=Choice("→ "+lang.uppercased(),"keyboard"){InputLanguage.select(lang)}
-        let fill=Choice("Автозаполнение","key.fill"){focus.showPasswordMenu()}
-        if focus.secure {
-            push(fill)
-            tools=[switcher]
+        shelf=history
+        tools=[history,switcher]
+        if let token=memory.removedText(in:focus)?.deadline {
+            push(Choice("Вернуть удалённое","arrow.uturn.backward"){
+                guard let removal=memory.removedText(in:focus),removal.deadline==token else{
+                    Quick.feedback("Фрагмент больше недоступен");return
+                }
+                if focus.write(removal.text,to:focus.target) {memory.removal=nil}
+            })
+            push(history)
             return
         }
-        shelf=history
-        tools=[history,switcher,passwords]
+        if let link=focus.clip?.webLink ?? copied?.webLink,let url=link.url {
+            let pin=Choice(memory.pins.contains(link.text) ? "Открепить":"Закрепить","pin"){memory.togglePin(link.text)}
+            let browser=Choice("В браузере","safari"){Self.browser(url)}
+            let clean=link.clean.map{value in Choice("Убрать метки","link"){memory.copy(value)}}
+            let qr=Choice("QR-код","qrcode"){QRCard.show(link.text)}
+            present(1,["app":Self.application(link,url),"safari":browser,"pin":pin,"link":clean,"qrcode":link.text.utf8.count<1900 ? qr:nil])
+            return
+        }
         if focus.unknown {
             push(Choice(AXIsProcessTrusted() ? "Проверить ввод…":"Разрешить доступ…","lock.open",settings))
             push(history)
-
             return
         }
-        let clip=focus.clip ?? (focus.editing ? nil:memory.current())
+        let clip=focus.clip ?? (focus.editing ? nil:copied)
         if focus.editing && focus.clip==nil {
-            push(history)
-            if let text=memory.current()?.text {
-                push(Choice(Clip(text:text).title,"doc.on.clipboard"){focus.paste(text)})
-                rows.swapAt(0,1)
+            if focus.canWrite,let copied {
+                let paste=Choice("Вставить · "+copied.title,"doc.on.clipboard"){focus.paste(copied.text)}
+                if let action=DataAction.detect(copied.text) {
+                    push(paste)
+                    push(Choice(action.title,action.symbol){action.open()})
+                } else {push(paste)}
             }
-
-            tools=[switcher,passwords]
+            push(history)
+            tools=[switcher]
             return
         }
         if let c=clip {
             let s=c.text
             let pin=Choice(memory.pins.contains(s) ? "открепить":"закрепить","pin"){memory.togglePin(s)}
-            let qr=Choice("QR-код","qrcode"){
-                guard let image=Quick.code(s) else {Quick.feedback("Не удалось создать QR-код");return}
-                let pb=NSPasteboard.general;pb.clearContents()
-                Quick.feedback(pb.writeObjects([image]) ? "QR-код скопирован":"Буфер недоступен")
-            }
-            if let url=c.url {
-                let browser=Choice("в браузере","safari"){Wheel.browser(url)}
-                let clean=c.clean.map{clean in Choice("убрать UTM","link"){memory.copy(clean)}}
-                let open=Self.application(c,url)
-                present(1,["app":open,"safari":browser,"link":clean,"pin":pin,"qrcode":s.utf8.count<1900 ? qr:nil])
-            } else {
                 let replacement=focus.correction(s)
-                let original=focus.inferred ? Focus.word(s):s
+                let original=focus.typedPrefix ?? s
                 let verb=focus.canWrite ? "Исправить":"Копировать"
-                let layout:Choice?=replacement==original ? nil:Choice(verb+" → "+Clip(text:replacement).title,"keyboard"){focus.correct(s,memory)}
+                let layout:Choice?=replacement==original ? nil:Choice(verb+" → "+Clip(text:String(replacement.suffix(42))).title,"keyboard"){focus.correct(s,memory,prepared:replacement)}
                 let translate=Choice(focus.clip==nil ? "Перевести из буфера":"Перевести","character.bubble"){LanguageTool.run(s,memory,focus:focus)}
                 if let action=DataAction.detect(s) {
                     push(translate)
-                    push(Choice(action.title,"arrow.up.right.square"){action.open()})
+                    push(Choice(action.title,action.symbol){action.open()})
                     push(pin)
                     return
                 }
                 present(0,["keyboard":layout,"character.bubble":translate,"pin":pin])
-            }
-        } else {tools=[switcher];present(2,["history":history,"folder":downloads,"eyedropper":color,"key":passwords])}
+        } else {tools=[switcher];present(2,["history":history,"folder":downloads,"eyedropper":color])}
     }
-    static func application(_ c:Clip,_ url:URL)->Choice? {
-        var open:Choice?
-        if let (name,target)=c.route,NSWorkspace.shared.urlForApplication(toOpen:target) != nil {
-            open=Choice("открыть "+name,"arrow.up.forward.app"){if !NSWorkspace.shared.open(target){Wheel.browser(url)}}
-        } else if let name=c.meeting {
-            open=Choice("войти · "+name,"video"){
-                let config=NSWorkspace.OpenConfiguration()
-                config.requiresUniversalLinks=true
-                NSWorkspace.shared.open(url,configuration:config){_,err in
-                    if err != nil {DispatchQueue.main.async{Wheel.browser(url)}}
-                }
-            }
-        }
-        return open
+    static func application(_ clip:Clip,_ url:URL)->Choice? {
+        let opener=LinkOpener.system
+        let name=clip.route?.0 ?? clip.meeting
+        guard let name,let preferred=opener.preferred(clip) else{return nil}
+        let title:String
+        if name=="Zoom" {title="Войти в Zoom"}
+        else if clip.meeting != nil {title="Войти · "+name}
+        else if case .application(let link)=preferred {title="Открыть в "+(link.scheme=="figma-beta" ? "Figma Beta":name)}
+        else {return nil}
+        return Choice(title,clip.meeting != nil ? "video.fill":ClipboardKind.icon(clip.text)){opener.open(clip)}
     }
-    static func browser(_ url:URL){
-        let ws=NSWorkspace.shared
-        guard let app=ws.urlForApplication(toOpen:URL(string:"https://example.org")!) ?? ws.urlForApplication(withBundleIdentifier:"com.apple.Safari") else {if !ws.open(url){Quick.feedback("Браузер недоступен")};return}
-        NSWorkspace.shared.open([url],withApplicationAt:app,configuration:.init()){_,err in
-            if err != nil {DispatchQueue.main.async{
-                if !NSWorkspace.shared.open(url){Quick.feedback("Не удалось открыть ссылку")}
-            }}
-        }
-    }
+    static func browser(_ url:URL){ LinkOpener.system.open(Clip(text:url.absoluteString),browserOnly:true) }
     func refresh() {
         activity.invalidate()
         activity = Timer.scheduledTimer(withTimeInterval:20,repeats:false){[weak self] _ in self?.window?.orderOut(nil)}
         needsDisplay = true
     }
     func event(_ e:Dial.Event) {
-        guard !finishing else{return}
+        guard !finishing,rows.indices.contains(root) else{return}
         if case .turn(let n)=e {
             let next=max(0,min(rows.count-1,root+n))
             guard next != root else{return}
@@ -162,7 +140,7 @@ final class Wheel:NSView {
             finishing=true;activity.invalidate()
             guard window?.isVisible==true else{return}
             finish(e == .accept)
-            if e == .accept {rows[root].run()} else {demoMemory?.practice="Отменено"}
+            if e == .accept {rows[root].run()}
             return
         }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {position=CGFloat(root);return}
@@ -185,8 +163,7 @@ final class Wheel:NSView {
         if e.keyCode==48,let shelf,!finishing {
             finishing=true;activity.invalidate();animation?.invalidate();window?.orderOut(nil);shelf.run();return
         }
-        if let symbol=[37:"keyboard",35:"key"][Int(e.keyCode)],
-           let i=tools.firstIndex(where:{$0.symbol==symbol}) {useTool(i);return}
+        if e.keyCode==37,let i=tools.firstIndex(where:{$0.symbol=="keyboard"}) {useTool(i);return}
         switch e.keyCode{
         case 36,76,49,124:event(.accept)
         case 125:event(.turn(1))
@@ -204,7 +181,6 @@ final class Wheel:NSView {
     override func scrollWheel(with e:NSEvent){
         guard !finishing,e.momentumPhase.isEmpty else{return}
         if let cmd=stroke.read(e) {
-            if let lesson=demoMemory?.lesson {lesson.visible=true;lesson.receive(cmd)}
             event(cmd)
         }
     }
