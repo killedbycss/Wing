@@ -121,12 +121,12 @@ struct SchedulePage: View {
                 }
             }
             if memory.locked {
-                Button("Разблокировать архив…"){memory.unlock()}
+                Button("Разблокировать архив…"){memory.requestUnlock()}
             }
             if let value=draft {
                 editor(value)
             } else {
-                if memory.reminders.isEmpty {
+                if memory.locked {Text("Напоминания приостановлены до открытия архива.").foregroundStyle(.secondary);Spacer()} else if memory.reminders.isEmpty {
                     Spacer()
                     VStack(spacing:12){
                         Image(systemName:"calendar.badge.clock").font(.system(size:39,weight:.light))

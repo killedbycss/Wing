@@ -83,6 +83,11 @@ extension Wing {
         item(tray,"Завершить Wing",#selector(quit),"",self)
         status?.menu=tray
     }
+    @objc func openStorage(){
+        guard memory.locked else{return}
+        NSApp.activate(ignoringOtherApps:true)
+        memory.requestUnlock()
+    }
     @objc func command(_ item:NSMenuItem){
         guard let c=Command(rawValue:item.tag) else{return}
         DispatchQueue.main.async {self.performCommand(c)}

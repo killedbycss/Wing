@@ -86,6 +86,7 @@ extension Wing:NSMenuDelegate {
             item.tag=701;item.target=self;item.representedObject=id
             menu.insertItem(item,at:index);index+=1
         }
+        if memory.locked {add("Архив закрыт · Открыть…",#selector(openStorage))}
         if !AXIsProcessTrusted(){add("Включить Универсальный доступ…",#selector(goAccess))}
         add(WingPrivacy.paused ? "Завершить показ экрана":"Режим показа экрана",#selector(privacyPause))
         if !memory.queue.isEmpty {add("Следующий из очереди · \(memory.queue.count)",#selector(nextPaste))}

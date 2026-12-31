@@ -14,10 +14,35 @@ final class Memory:ObservableObject {
     private var key:SymmetricKey?
     @Published private(set) var locked=false
     private var interactive=false
+    var hasArchive:Bool {
+        ["sealedMetadata","sealedPins","sealedSchedule","pins"].contains{prefs.object(forKey:$0) != nil} ||
+        [Self.mediaURL,archiveURL,legacyURL].contains{FileManager.default.fileExists(atPath:$0.path)}
+    }
+    func prepareArchive(){
+        guard hasArchive else{return}
+        if prefs.bool(forKey:"autoOpenWingArchive") {restore()}
+        else {locked=true;message="Архив закрыт. Закрепления и встречи ждут открытия."}
+    }
+    func requestUnlock(){
+        let alert=NSAlert()
+        alert.messageText="Открыть архив Wing?"
+        alert.informativeText="Для закреплений, истории и встреч нужен ключ Wing в Связке ключей macOS. Система может запросить пароль входа на Mac. Отказ не удалит записи. Повторить можно в разделе «Буфер»."
+        alert.addButton(withTitle:"Продолжить")
+        alert.addButton(withTitle:"Отмена").keyEquivalent="\u{1b}"
+        alert.showsSuppressionButton=true
+        alert.suppressionButton?.title="Пробовать открыть автоматически при запуске"
+        alert.suppressionButton?.state = .off
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        unlock()
+        if !locked {prefs.set(alert.suppressionButton?.state == .on,forKey:"autoOpenWingArchive")}
+    }
     func storageKey()throws->SymmetricKey {
         if let key {return key}
         let existing=prefs.data(forKey:"sealedMetadata") != nil || prefs.data(forKey:"sealedPins") != nil || prefs.data(forKey:"sealedSchedule") != nil || FileManager.default.fileExists(atPath:Self.mediaURL.path) || FileManager.default.fileExists(atPath:archiveURL.path)
-        let newKey=try Vault.key(create:!existing,interactive:interactive)
+        guard !locked else{throw CocoaError(.fileReadNoPermission)}
+        let newKey:SymmetricKey
+        do {newKey=try Vault.key(create:!existing,interactive:interactive)}
+        catch {locked=true;message="Доступ к архиву закрыт. Повтори в разделе «Буфер».";throw error}
         key=newKey
         return newKey
     }
@@ -89,7 +114,13 @@ final class Memory:ObservableObject {
     func unlock(){
         interactive=true
         defer {interactive=false}
+        if !hasArchive {
+            locked=false
+            do {_=try storageKey();message=""} catch {locked=true}
+            return
+        }
         restore()
+        if !locked {expire()}
     }
     private func restore() {
         let recent=items
@@ -128,11 +159,12 @@ final class Memory:ObservableObject {
             WingPrivacy.error(.storage)
             locked=true
             message="Архив закрыт. Доступ можно разрешить вручную."
-            Quick.feedback("Хранилище Wing недоступно")
+            prefs.set(false,forKey:"autoOpenWingArchive")
+            if interactive {Quick.feedback("Архив закрыт. Повтори в разделе «Буфер».")}
         }
     }
     func start(){
-        restore()
+        prepareArchive()
         expire()
         timer = Timer.scheduledTimer(withTimeInterval:0.4,repeats:true) { [weak self] _ in self?.poll() }
         timer?.tolerance = 0.08

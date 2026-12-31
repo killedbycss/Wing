@@ -326,3 +326,20 @@ print("Stale clipboard selection rejected")
 checkScan()
 
 checkInteractions()
+
+func checkClosedArchive(){
+    let original=prefs.object(forKey:"sealedPins")
+    let previous=prefs.object(forKey:"autoOpenWingArchive")
+    defer {prefs.set(original,forKey:"sealedPins");prefs.set(previous,forKey:"autoOpenWingArchive")}
+    let fixture=Data("closed-test".utf8)
+    prefs.set(fixture,forKey:"sealedPins")
+    prefs.set(false,forKey:"autoOpenWingArchive")
+    let memory=Memory(board:fixtureBoard)
+    memory.prepareArchive()
+    precondition(memory.locked && memory.pins.isEmpty)
+    precondition((try? memory.storePins(["blocked"])) == nil)
+    memory.save()
+    precondition(prefs.data(forKey:"sealedPins")==fixture)
+    print("Closed archive stays unchanged without automatic unlock")
+}
+checkClosedArchive()

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct Dashboard:View {
     @ObservedObject var memory:Memory
+    @AppStorage("autoOpenWingArchive") var autoArchive=false
     @AppStorage("intro07") var ready=false
     @AppStorage("windowStyle") var windowStyle=0
     @AppStorage("dockIcon") var dockIcon=0
@@ -153,7 +154,7 @@ struct Dashboard:View {
             }
             VStack(alignment:.leading,spacing:11){
                 title("Буфер")
-                if memory.locked {Button("Разблокировать архив…"){memory.unlock()}}
+                if memory.locked {Button("Разблокировать архив…"){memory.requestUnlock()}}
                 Toggle("Запоминать копии",isOn:$capture)
                 Text("Метка macOS у текущей копии. Для файлов сохраняется путь к оригиналу.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 Divider()
@@ -189,7 +190,7 @@ struct Dashboard:View {
                 Text("Версия 0.1 · Сборка "+(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—")).font(.caption).foregroundStyle(.secondary)
                 Label(trusted ? "Доступ включён":"Доступ выключен",systemImage:trusted ? "checkmark.circle.fill":"lock")
                     .font(.headline)
-                note(trusted ? "В поддерживаемых редакторах выбери в меню «Перевести всё поле…»." : "Для чтения поля и быстрой вставки добавь эту копию Wing в «Универсальный доступ».")
+                note(trusted ? "В поддерживаемых редакторах выбери в меню «Перевести всё поле…»." : "Включи Wing в системных настройках. macOS может попросить подтвердить изменение. Повторить можно здесь.")
                 if !trusted {
                     HStack{
                         Button("Включить доступ…"){
@@ -213,6 +214,8 @@ struct Dashboard:View {
                 HStack{title("Память");Spacer();Button("Приватность…"){privacy=true}.sheet(isPresented:$privacy){PrivacyView()}}
                 Toggle("Перевод при смене раскладки",isOn:$offer).disabled(!trusted && !offer)
                 note("Предлагать перевод выделения или строки перед курсором.")
+                if memory.locked {Button("Открыть архив…"){memory.requestUnlock()}}
+                else if memory.hasArchive {Toggle("Открывать архив при запуске",isOn:$autoArchive)}
                 Toggle("Хранить после выхода",isOn:$persist).disabled(memory.locked).onChange(of:persist){_ in memory.save()}
                 note("До 40 текстовых копий. Закрепления хранятся отдельно. Остальные файлы и фото забываются при выходе.")
                 Toggle("Удалённое в TextEdit",isOn:$deletions).disabled(!trusted && !deletions).onChange(of:deletions){v in if !v {memory.removal=nil;memory.watcher=DeletionWatch()}}
